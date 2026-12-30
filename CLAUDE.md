@@ -53,6 +53,10 @@ Ruby build script (~2500 lines), with small supporting classes in `lib/`, that:
   `--info`, fetch `configure.ac` through the GitHub API. Do not infer the source
   version from the ref name. Patch and Tree-sitter selection must follow the
   resolved source version.
+- Patches the default `native-comp-driver-options` in `comp.el` to pass the
+  deployment target. libgccjit otherwise derives it from the running kernel, on
+  the user's machine, and GCC releases older than that macOS version can get it
+  wrong. The build fails when the upstream default changes shape.
 
 ### Go CLI (`cmd/emacs-builder/`)
 

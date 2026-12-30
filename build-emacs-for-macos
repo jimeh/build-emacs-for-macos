@@ -446,6 +446,7 @@ class Build
   def prepare_source(target, patches)
     patches.each { |patch| apply_patch(patch, target) }
     apply_macos_startup_patch(target)
+    apply_native_comp_driver_options_patch(target)
 
     # Keep a copy of src after patches have been applied. This will be used to
     # embed C sources into the output Emacs.app bundle.
@@ -1099,6 +1100,30 @@ class Build
         '(load "startup")',
         "(load \"startup\")\n(load \"macos-startup\")"
       )
+    )
+  end
+
+  # At runtime libgccjit derives the macOS version it targets from the running
+  # kernel. GCC releases which predate a macOS version can get this wrong, for
+  # example GCC 14 targets the non-existent macOS 18 when running on macOS 27,
+  # causing clang to reject it and all native compilation to fail. Hence we have
+  # Emacs explicitly pass the deployment target it was built for.
+  def apply_native_comp_driver_options_patch(target)
+    comp_el = File.join('lisp', 'emacs-lisp', 'comp.el')
+    return unless File.exist?(File.join(target, comp_el))
+
+    version_min = "-mmacosx-version-min=#{OS.sdk_version.major}." \
+                  "#{OS.sdk_version.minor || 0}"
+
+    apply_patch(
+      {
+        replace: [
+          comp_el,
+          %q{'("-Wl,-w")},
+          %{'("-Wl,-w" "#{version_min}")}
+        ]
+      },
+      target
     )
   end
 
@@ -1906,6 +1931,9 @@ class GccLibEmbedder < AbstractEmbedder
       # Exclude gcc directory which holds apple-darwin libs, we copy those
       # separately.
       '--exclude', 'gcc',
+      # Exclude backups created by MachOCleaner. They sit next to the original
+      # libraries in the Nix store, and may be left over from earlier builds.
+      '--exclude', '*.bak',
       File.join(source_dir, ''), target_dir
     )
     run_cmd('chmod', '-R', 'u+w', target_dir)

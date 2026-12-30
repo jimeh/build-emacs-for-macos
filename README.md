@@ -284,6 +284,19 @@ packages, it can get annoying. You can disable showing these warnings by setting
 (setq native-comp-async-report-warnings-errors nil)
 ```
 
+#### Native Compiler Driver Options
+
+Builds change the default value of `native-comp-driver-options` to also pass
+`-mmacosx-version-min` with the macOS version the build targets. Without it,
+native compilation fails on macOS versions that are newer than the bundled GCC
+knows about. If you customize this variable, add to the default value instead of
+replacing it:
+
+```elisp
+(with-eval-after-load 'comp
+  (add-to-list 'native-comp-driver-options "-Wl,-your-option" t))
+```
+
 ### Issues
 
 Please see all issues with the
