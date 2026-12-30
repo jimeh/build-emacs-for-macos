@@ -293,7 +293,8 @@ knows about. If you customize this variable, add to the default value instead of
 replacing it:
 
 ```elisp
-(with-eval-after-load 'comp
+(when (featurep 'native-compile)
+  (require 'comp)
   (add-to-list 'native-comp-driver-options "-Wl,-your-option" t))
 ```
 

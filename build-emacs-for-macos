@@ -226,6 +226,7 @@ class Build
 
     autogen
     detect_native_comp if options[:native_comp].nil?
+    patch_native_comp_driver_options(@source_dir) if options[:native_comp]
 
     app = compile_source(@source_dir)
     build_dir, app = create_build_dir(app)
@@ -446,7 +447,6 @@ class Build
   def prepare_source(target, patches)
     patches.each { |patch| apply_patch(patch, target) }
     apply_macos_startup_patch(target)
-    apply_native_comp_driver_options_patch(target)
 
     # Keep a copy of src after patches have been applied. This will be used to
     # embed C sources into the output Emacs.app bundle.
@@ -1103,28 +1103,42 @@ class Build
     )
   end
 
+  # Matches the default value of native-comp-driver-options up to and including
+  # "-Wl,-w", plus the option we add to it if it is already present.
+  NATIVE_COMP_DRIVER_OPTIONS_REGEXP =
+    /
+      (\(defcustom\ native-comp-driver-options[^"]*'\("-Wl,-w")
+      (?:\ "-mmacosx-version-min=[^"]*")?
+      (?=\))
+    /x.freeze
+
   # At runtime libgccjit derives the macOS version it targets from the running
   # kernel. GCC releases which predate a macOS version can get this wrong, for
   # example GCC 14 targets the non-existent macOS 18 when running on macOS 27,
   # causing clang to reject it and all native compilation to fail. Hence we have
   # Emacs explicitly pass the deployment target it was built for.
-  def apply_native_comp_driver_options_patch(target)
-    comp_el = File.join('lisp', 'emacs-lisp', 'comp.el')
-    return unless File.exist?(File.join(target, comp_el))
+  #
+  # This runs for every build rather than only when sources are extracted, as an
+  # existing source tree may be unpatched, or have been patched for a different
+  # deployment target.
+  def patch_native_comp_driver_options(target)
+    comp_el = File.join(target, 'lisp', 'emacs-lisp', 'comp.el')
+    return unless File.exist?(comp_el)
 
-    version_min = "-mmacosx-version-min=#{OS.sdk_version.major}." \
-                  "#{OS.sdk_version.minor || 0}"
+    content = File.read(comp_el, mode: 'rb')
+    unless content.match?(NATIVE_COMP_DRIVER_OPTIONS_REGEXP)
+      fatal "Unrecognized native-comp-driver-options default in #{comp_el}"
+    end
 
-    apply_patch(
-      {
-        replace: [
-          comp_el,
-          %q{'("-Wl,-w")},
-          %{'("-Wl,-w" "#{version_min}")}
-        ]
-      },
-      target
+    version_min = "#{OS.sdk_version.major}.#{OS.sdk_version.minor || 0}"
+    patched = content.sub(
+      NATIVE_COMP_DRIVER_OPTIONS_REGEXP,
+      %(\\1 "-mmacosx-version-min=#{version_min}")
     )
+    return if patched == content
+
+    info 'Patching comp.el to set macOS version for native compilation...'
+    File.write(comp_el, patched, mode: 'wb')
   end
 
   def meta

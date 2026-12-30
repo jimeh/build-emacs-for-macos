@@ -27,7 +27,7 @@ RSpec.describe 'Native compilation support' do
     let(:build) { Build.allocate }
 
     {
-      'Emacs 28 and 29' => [
+      'Emacs 29' => [
         <<~ELISP,
           (defcustom native-comp-driver-options (when (eq system-type 'darwin)
                                                   '("-Wl,-w"))
@@ -68,27 +68,65 @@ RSpec.describe 'Native compilation support' do
     }.each do |sdk_version, expected|
       it "passes #{expected} when targeting macOS #{sdk_version}" do
         stub_sdk_version(sdk_version)
-        write_comp_el(%q{'("-Wl,-w")})
+        write_comp_el(default_options('"-Wl,-w"'))
 
         apply_patch
 
         expect(File.read(comp_el)).to eq(
-          %{'("-Wl,-w" "-mmacosx-version-min=#{expected}")}
+          default_options(%("-Wl,-w" "-mmacosx-version-min=#{expected}"))
         )
       end
     end
 
-    it 'fails when the upstream default is not recognized' do
+    it 'updates an existing source tree before compiling it' do
       stub_sdk_version('11.0')
-      write_comp_el('(defcustom native-comp-driver-options nil')
+      write_comp_el(
+        default_options('"-Wl,-w" "-mmacosx-version-min=26.0"')
+      )
+      build.instance_variable_set(:@options, { native_comp: true })
+      allow(build).to receive_messages(
+        meta: { sha: 'test-sha', date: Time.now },
+        download_tarball: 'test.tgz',
+        extract_tarball: [@tmpdir, false],
+        autogen: nil
+      )
+      compiled = nil
+      allow(build).to receive(:compile_source) do
+        compiled = File.read(comp_el)
+        raise Error, 'stop after compile'
+      end
+
+      expect { build.build }.to raise_error(Error, 'stop after compile')
+      expect(compiled).to eq(
+        default_options('"-Wl,-w" "-mmacosx-version-min=11.0"')
+      )
+    end
+
+    it 'fails when the default is not recognized' do
+      stub_sdk_version('11.0')
+      content = <<~ELISP
+        (defcustom native-comp-driver-options nil
+          "Options passed verbatim to the native compiler's back-end driver.")
+        (defconst unrelated '("-Wl,-w"))
+      ELISP
+      write_comp_el(content)
 
       expect { apply_patch }.to raise_error(
-        Error, 'Replacement failed in lisp/emacs-lisp/comp.el'
+        Error, /Unrecognized native-comp-driver-options default/
       )
+      expect(File.read(comp_el)).to eq(content)
     end
 
     it 'skips source trees without comp.el' do
       expect { apply_patch }.not_to raise_error
+    end
+
+    def default_options(options)
+      <<~ELISP
+        (defcustom native-comp-driver-options
+          (cond ((eq system-type 'darwin) '(#{options})))
+          "Options passed verbatim to the native compiler's back-end driver.")
+      ELISP
     end
 
     def comp_el
@@ -101,7 +139,7 @@ RSpec.describe 'Native compilation support' do
     end
 
     def apply_patch
-      build.send(:apply_native_comp_driver_options_patch, @tmpdir)
+      build.send(:patch_native_comp_driver_options, @tmpdir)
     end
 
     def stub_sdk_version(version)
