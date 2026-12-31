@@ -48,14 +48,13 @@
 
         # List of supported macOS SDK versions.
         sdk_versions = [
-          "11"
           "12"
           "13"
           "14"
           "15"
           "26"
         ];
-        default_sdk_version = "11";
+        default_sdk_version = "12";
 
         mkDevShell =
           {
@@ -81,11 +80,9 @@
               dbus
               expat
               findutils
-              gcc
               gettext
               giflib
               git
-              gmp
               gnumake
               gnupatch
               gnused
@@ -96,7 +93,6 @@
               jq
               lcms2
               libffi
-              libgccjit
               libiconv
               libjpeg
               libpng
@@ -116,15 +112,13 @@
               time
               which
               xcbuild
-              zlib
             ];
 
             shellHook = ''
               export CC=clang
               export MACOSX_DEPLOYMENT_TARGET="${macos_version}.0"
               export DEVELOPER_DIR="${apple_sdk}"
-              export NIX_LIBGCCJIT_VERSION="${pkgs.libgccjit.version}"
-              export NIX_LIBGCCJIT_ROOT="${pkgs.libgccjit.outPath}"
+              export SDKROOT="${apple_sdk.sdkroot}"
               export NIX_TREE_SITTER_025_ROOT="${pkgs.tree-sitter}"
               export NIX_TREE_SITTER_027_ROOT="${treeSitterRuntime027}"
               export BUNDLE_WITHOUT=development

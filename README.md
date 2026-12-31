@@ -39,8 +39,9 @@ The build produced does have some limitations:
 
 - It is not a universal application. The CPU architecture of the built
   application will be that of the machine it was built on.
-- The minimum required macOS version of the built application will be the same
-  as that of the machine it was built on.
+- The minimum required macOS version is 12. With Homebrew, it is usually the
+  version of the machine that the application was built on, because the Homebrew
+  libraries in it require that version.
 - The application is not signed automatically, but the CLI tool used to sign the
   nightly builds is available. Run `go run ./cmd/emacs-builder package --help`
   for details. More detailed instructions will come soon.
@@ -50,6 +51,9 @@ The build produced does have some limitations:
 Required with both Nix and Homebrew approaches:
 
 - [Xcode](https://apps.apple.com/gb/app/xcode/id497799835?mt=12)
+
+The build script downloads libgccjit, GMP, MPFR, MPC, and zlib itself, with both
+approaches. See [Build dependencies](#build-dependencies).
 
 ### Nix
 
@@ -103,7 +107,7 @@ For reference, my machine is:
 The [nightly builds](https://github.com/jimeh/emacs-builds) are built with
 GitHub Actions on GitHub-hosted runners, using `macos-13` for Intel builds, and
 `macos-14` for Apple Silicon builds. The build environment is managed with Nix,
-and targets the macOS 11 SDK.
+and targets the default macOS SDK of that environment.
 
 ## Usage
 
@@ -119,15 +123,15 @@ Or you can run the build script via `nix develop`:
 nix develop --command ./build-emacs-for-macos --help
 ```
 
-The Nix environment defaults to targeting the macOS 11 SDK, which makes Emacs
-builds compatible with macOS 11.3 or later. You can easily target later macOS
-SDKs. Versions 11 to 15 are available. For example, to target the macOS 12 SDK,
-run `nix develop .#macos12`
+The Nix environment defaults to targeting the macOS 12 SDK, which makes Emacs
+builds compatible with macOS 12 or later. You can easily target later macOS
+SDKs. Versions 12 to 15 and 26 are available. For example, to target the macOS
+14 SDK, run `nix develop .#macos14`
 
 The build selects Tree-sitter 0.25.x for Emacs 29 and 30, and Tree-sitter
 0.27.x for Emacs 31 and later. Both versions are built with the pinned Nixpkgs
 25.05 Darwin toolchain so their bundled libraries remain compatible with
-macOS 11.3 and later.
+macOS 12 and later.
 
 ### Homebrew
 
@@ -135,6 +139,11 @@ Run `make bootstrap` to ensure all Ruby and Homebrew dependencies are installed.
 The Brewfile installs both `tree-sitter@0.25` and the current `tree-sitter`
 formula, and the build selects between them using the same Emacs version policy
 as Nix.
+
+The formulas `gcc`, `libgccjit`, `gmp`, and `zlib` are not needed. If they are
+installed, the build does not use them. It also hides `brew` and MacPorts from
+the configure script of Emacs, which would otherwise use the libgccjit of
+Homebrew.
 
 ### Build Script
 
@@ -183,7 +192,6 @@ Options:
                                      Enable/disable keeping source folder for archive (default: disabled)
         --log-level LEVEL            Build script log level (default: info)
         --plan FILE                  Follow given plan file, instead of using given git ref/sha
-        --clean-macho-binary FILE    Tool to clean duplicate RPATHs from given Mach-O binary.
 ```
 
 Resulting applications are saved to the `builds` directory in a bzip2 compressed
@@ -193,7 +201,9 @@ If you don't want the build process to eat all your CPU cores, pass in a `-j`
 value of how many CPU cores you want it to use.
 
 Re-building the same Git SHA again can yield weird results unless you first
-trash the corresponding directory from the `sources` directory.
+trash the corresponding directory from the `sources` directory. If the build
+dependencies changed since the directory was created, the build stops and asks
+you to delete it.
 
 ### Examples
 
@@ -214,6 +224,34 @@ All sources as downloaded as tarballs from the
 [emacs-mirror](https://github.com/emacs-mirror/emacs) GitHub repository. Hence
 to get a list of tags/branches available to install, simply check said
 repository.
+
+## Build Dependencies
+
+Every build uses zlib, GMP, MPFR, MPC, and libgccjit from
+[jimeh/emacs-build-deps](https://github.com/jimeh/emacs-build-deps), also with
+`--no-native-comp`. Nix or Homebrew supply all other libraries.
+
+`build-deps.lock.json` has the exact release of each package, and the SHA-256
+digests of its manifest and of its archive for each architecture. The build
+script downloads these files to `tarballs/build-deps`, compares them with the
+digests in every build, and unpacks them into a directory in `build-deps`. It
+stops if a digest is wrong or if the packages do not fit together.
+
+To update all packages to their newest releases, run:
+
+```
+make update-build-deps
+```
+
+To lock specific releases, or to add a package, pass their tags:
+
+```
+make update-build-deps TAGS="zlib-1.4-r1 gmp-6.3.0-r1"
+```
+
+After you add a package, remove it from `flake.nix` and from the `Brewfile`, and
+run `make flake.pkgs`. The build stops if Emacs still uses the headers or the
+library of another copy.
 
 ## Use Emacs.app as `emacs` CLI Tool
 
@@ -316,6 +354,9 @@ A list of known "good" commits which produce working builds is tracked in:
 The script downloads the source code as a gzipped tar archive from the
 [GitHub mirror](https://github.com/emacs-mirror/emacs) repository, as it makes
 it very easy to get a tarball of any given git reference.
+
+It also downloads the packages in `build-deps.lock.json`, and builds Emacs with
+them.
 
 It then runs `./configure` with a various options, including copying various
 dynamic libraries into the application itself. So the built application should

@@ -1,0 +1,21 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Usage: scripts/update-build-deps [TAG...]
+#
+# Updates build-deps.lock.json to the given releases of jimeh/emacs-build-deps,
+# such as zlib-1.4-r1, and adds packages that it does not have yet. Without
+# tags, updates every package in it to the newest release.
+
+require_relative '../lib/build_deps_updater'
+
+updater = BuildDepsUpdater.new do |*args|
+  system(*args) || raise("#{args.first} failed")
+end
+
+begin
+  changes = updater.update(ARGV)
+  puts changes.empty? ? 'build-deps.lock.json is up to date' : changes
+rescue BuildDeps::Error => e
+  abort "ERROR: #{e.message}"
+end

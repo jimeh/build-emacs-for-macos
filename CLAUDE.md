@@ -12,13 +12,15 @@ macOS Emacs building system with Ruby and Go components:
 - **Go CLI tool** (`emacs-builder`): Packaging, signing, notarization, and
   release management
 - **Dual dependency management**: Nix (preferred) or Homebrew
+- **Own packages**: zlib, gmp, mpfr, mpc, and libgccjit always come from
+  `jimeh/emacs-build-deps`, pinned in `build-deps.lock.json`
 
 ## Common Commands
 
 ```bash
 # Environment setup (Nix preferred)
-nix develop                       # Default macOS 11 SDK
-nix develop .#macos{11-15,26}     # Target specific SDK version
+nix develop                       # Default macOS 12 SDK
+nix develop .#macos{12-15,26}     # Target specific SDK version
 
 # Go development
 make build                        # Build emacs-builder CLI
@@ -29,6 +31,10 @@ make format                       # Format with gofumpt
 # Ruby development
 bundle exec rubocop               # Lint (with development group)
 
+# Update build-deps.lock.json, or lock and add specific releases
+make update-build-deps
+make update-build-deps TAGS="zlib-1.4-r1"
+
 # Build Emacs
 ./build-emacs-for-macos           # Build from master
 ./build-emacs-for-macos emacs-29.4
@@ -38,7 +44,7 @@ bundle exec rubocop               # Lint (with development group)
 
 ### Ruby Build Script (`build-emacs-for-macos`)
 
-Ruby build script (~2500 lines), with small supporting classes in `lib/`, that:
+Ruby build script (~2200 lines), with small supporting classes in `lib/`, that:
 
 - Downloads source tarballs from emacs-mirror/emacs on GitHub
 - Configures and compiles Emacs with native-comp, tree-sitter support
@@ -46,13 +52,31 @@ Ruby build script (~2500 lines), with small supporting classes in `lib/`, that:
 - Uses `ruby-macho` gem for Mach-O binary manipulation (RPATH handling)
 - Adds the privacy descriptions defined in `lib/privacy_usage_descriptions.rb`
   before self-signing. Keep this step before all signing, and keep
-  legacy/current key pairs together so the default macOS 11.3+ deployment
-  range remains covered.
+  legacy/current key pairs together so the default macOS 12+ deployment range
+  remains covered.
 - Resolve the Emacs major version from the extracted source tree's
   `configure.ac` for all builds. When no source tree is available, such as for
   `--info`, fetch `configure.ac` through the GitHub API. Do not infer the source
   version from the ref name. Patch and Tree-sitter selection must follow the
   resolved source version.
+
+### Build Dependencies (`lib/build_deps.rb`, `build-deps.lock.json`)
+
+`BuildDeps` downloads, verifies, and unpacks the locked packages into one prefix
+in `<work dir>/build-deps`. `BuildDepsUpdater` writes the lockfile. A build
+never looks up releases.
+
+- To add a package, lock it with `make update-build-deps TAGS="<tag>"`, and
+  remove it from `flake.nix` and `Brewfile`. Then run `make flake.pkgs`.
+- Our include directory must be first in `CPPFLAGS`. Emacs puts the pkg-config
+  flags of all libraries before `CFLAGS`.
+- Nix and Homebrew still bring their own zlib and GMP through other libraries.
+  `verify_headers` and `verify_links` stop the build if Emacs uses those, and
+  `LibEmbedder` replaces them with ours by install name.
+- The path of the prefix contains a digest of the locked files. A source tree
+  has a stamp with this path, and cannot be reused for another set.
+- `BuildDeps.check_set` is a port of `src/set.ts` in `jimeh/emacs-build-deps`.
+  Its rules are in `docs/design.md` there.
 
 ### Go CLI (`cmd/emacs-builder/`)
 
@@ -70,13 +94,15 @@ Uses `urfave/cli/v2` framework. Key packages in `pkg/`:
 
 ### Nix Environment (`flake.nix`)
 
-- Multi-SDK support: macOS 11-15, 26 via `.#macos{11,12,13,14,15,26}`
+- Multi-SDK support: macOS 12-15, 26 via `.#macos{12,13,14,15,26}`
 - Excludes ncurses intentionally (links against system version for TUI)
-- Sets `MACOSX_DEPLOYMENT_TARGET`, `DEVELOPER_DIR`, `NIX_LIBGCCJIT_*`
+- Excludes the packages in `build-deps.lock.json`
+- Sets `MACOSX_DEPLOYMENT_TARGET`, `DEVELOPER_DIR`, and `SDKROOT`, which
+  libgccjit reads
 - Provides Tree-sitter 0.25 for Emacs 29/30 and a project-local Tree-sitter
   0.27 C runtime for Emacs 31+. Keep the 0.27 runtime on the pinned Nixpkgs
   25.05 Darwin stdenv: Nixpkgs 25.11 and later default to a macOS 14 deployment
-  target, which would break the bundle's macOS 11.3 compatibility.
+  target, which would break the bundle's macOS 12 compatibility.
 - Keep the full host Command Line Tools SDK out of the Nix build-time
   `LIBRARY_PATH`; expose only the sanitized system ncurses stub. Nix supplies
   the remaining libraries matched to its linker, while newer host SDK stubs
@@ -87,7 +113,7 @@ Uses `urfave/cli/v2` framework. Key packages in `pkg/`:
 ```bash
 make test                         # All Go and Ruby tests
 make test-go                      # Go tests
-make test-ruby                    # Privacy usage-description Ruby tests
+make test-ruby                    # Ruby tests
 go test ./pkg/release/...         # Single package
 go test -run TestName ./pkg/...   # Single test
 ```
@@ -102,5 +128,6 @@ comments. Update and verify them with `pinact run -update`.
 
 - `sources/`: Downloaded/extracted Emacs source (gitignored)
 - `builds/`: Build outputs and .app bundles (gitignored)
+- `build-deps/`: Unpacked packages of emacs-build-deps (gitignored)
 - `patches/`: Emacs patches applied during build
 - `bin/`: Built Go binaries (gitignored)

@@ -3,6 +3,7 @@
 
 require 'English'
 require 'date'
+require 'digest'
 require 'erb'
 require 'etc'
 require 'fileutils'
@@ -12,7 +13,6 @@ require 'net/http'
 require 'open3'
 require 'optparse'
 require 'pathname'
-require 'set'
 require 'time'
 require 'tmpdir'
 require 'uri'
@@ -20,6 +20,7 @@ require 'yaml'
 
 require 'macho'
 
+require_relative 'lib/build_deps'
 require_relative 'lib/privacy_usage_descriptions'
 
 class Error < StandardError
@@ -204,13 +205,11 @@ class Build
   attr_reader :source_dir
   attr_reader :ref
   attr_reader :options
-  attr_reader :gcc_info
 
   def initialize(root_dir, ref = nil, options = {})
     @root_dir = root_dir
     @ref = ref || 'master'
     @options = options
-    @gcc_info = GccInfo.new(use_nix: options[:use_nix])
 
     load_plan(options[:plan]) if options[:plan]
   end
@@ -220,14 +219,22 @@ class Build
       fatal 'Failed to get commit info from GitHub.'
     end
 
+    install_build_deps
+
     tarball = download_tarball(meta[:sha])
     @source_dir, extracted = extract_tarball(tarball)
-    prepare_source(@source_dir, build_patches) if extracted
+    if extracted
+      prepare_source(@source_dir, build_patches)
+    else
+      verify_source_stamp(@source_dir)
+    end
 
     autogen
     detect_native_comp if options[:native_comp].nil?
 
     app = compile_source(@source_dir)
+    verify_headers(@source_dir)
+    verify_links(app)
     build_dir, app = create_build_dir(app)
 
     handle_native_lisp(app)
@@ -244,11 +251,11 @@ class Build
     CSourcesEmbedder.new(app, @source_dir).embed
     LibEmbedder.new(
       app,
-      [brew_dir, '/nix/store'],
+      build_deps,
+      use_nix? ? '/nix/store' : File.realpath(brew_dir),
       extra_libs,
       relink_eln_files: options[:relink_eln]
     ).embed
-    GccLibEmbedder.new(app, gcc_info).embed if options[:native_comp]
     embed_privacy_usage_descriptions(app)
     self_sign_app(app) if options[:self_sign]
 
@@ -256,31 +263,18 @@ class Build
   end
 
   def print_info
-    # Force-enable native-comp to ensure all env vars are setup.
-    options[:native_comp] = true
-
     puts YAML.dump(
       {
         'os' => OS.version.to_s,
         'sdk' => OS.sdk_version.to_s,
         'arch' => OS.arch,
-        'gcc' => {
-          'root' => gcc_info.root_dir,
-          'lib' => gcc_info.lib_dir,
-          'darwin_lib' => gcc_info.darwin_lib_dir,
-          'target_lib' => gcc_info.target_lib_dir,
-          'target_darwin_lib' => gcc_info.target_darwin_lib_dir,
-          'sanitized_target_darwin_lib_dir' =>
-          gcc_info.sanitized_target_darwin_lib_dir,
-          'version' => gcc_info.major_version
-        },
-        'libgccjit' => {
-          'root' => gcc_info.libgccjit_root_dir,
-          'lib' => gcc_info.libgccjit_lib_dir,
-          'version' => gcc_info.libgccjit_major_version
+        'build_deps' => {
+          'prefix' => build_deps.prefix,
+          'packages' => build_deps.tags
         },
         'env' => {
           'CC' => compile_env['CC'],
+          'CPPFLAGS' => compile_env['CPPFLAGS']&.split,
           'CFLAGS' => compile_env['CFLAGS']&.split,
           'LDFLAGS' => compile_env['LDFLAGS']&.split,
           'LIBRARY_PATH' => compile_env['LIBRARY_PATH']&.split(':'),
@@ -304,8 +298,7 @@ class Build
         'sdk_version' => OS.sdk_version.to_s,
         'arch' => OS.arch,
         'native_comp' => options[:native_comp],
-        'gcc_version' => gcc_info.major_version,
-        'libgccjit_version' => gcc_info.libgccjit_major_version
+        'build_deps' => build_deps.tags
       }
     )
   end
@@ -367,29 +360,28 @@ class Build
     stdout.strip
   end
 
+  def build_deps
+    @build_deps ||= BuildDeps.new(
+      root_dir,
+      platform: "macos-#{host_arch}",
+      deployment_target: "#{OS.sdk_version.major}.#{OS.sdk_version.minor || 0}"
+    ) { |*args| run_cmd(*args) }
+  end
+
+  def install_build_deps
+    info "Installing build dependencies: #{build_deps.tags.join(', ')}"
+    build_deps.install
+  rescue BuildDeps::Error => e
+    fatal e.message
+  end
+
   def extra_libs
     return [] if use_nix?
-    return @extra_libs if @extra_libs
 
-    libs = [
+    [
       File.join(brew_dir, 'opt/expat/lib/libexpat.1.dylib'),
-      File.join(brew_dir, 'opt/libiconv/lib/libiconv.2.dylib'),
-      File.join(brew_dir, 'opt/zlib/lib/libz.1.dylib')
+      File.join(brew_dir, 'opt/libiconv/lib/libiconv.2.dylib')
     ]
-
-    if options[:native_comp]
-      libgcc_s =
-        File.join(
-          brew_dir,
-          'lib',
-          'gcc',
-          gcc_info.major_version,
-          'libgcc_s.1.dylib'
-        )
-      libs << libgcc_s if File.exist?(libgcc_s)
-    end
-
-    @extra_libs = libs
   end
 
   def download_tarball(sha)
@@ -450,6 +442,28 @@ class Build
     # Keep a copy of src after patches have been applied. This will be used to
     # embed C sources into the output Emacs.app bundle.
     cmd('cp', '-a', File.join(target, 'src'), File.join(target, 'src.orig'))
+
+    File.write(source_stamp_file(target), source_stamp)
+  end
+
+  # Fails for a source tree that was prepared for other packages, by an older
+  # version of this script, or not completely.
+  def verify_source_stamp(target)
+    file = source_stamp_file(target)
+    return if File.exist?(file) && File.read(file) == source_stamp
+
+    fatal "The source tree #{target} does not fit the current build " \
+          'dependencies, or its preparation was interrupted. Delete it and ' \
+          'try again.'
+  end
+
+  def source_stamp_file(target)
+    File.join(target, '.build-emacs-for-macos')
+  end
+
+  def source_stamp
+    "#{build_deps.prefix}\n" \
+      "#{Digest::SHA256.hexdigest(MACOS_STARTUP_EL_CONTENT)}\n"
   end
 
   def configure_help
@@ -527,19 +541,27 @@ class Build
   end
 
   # rubocop:disable Naming/MethodName,Naming/VariableName
+
+  # Our headers must win over other copies, so they are first in both CPPFLAGS
+  # and CFLAGS. The makefile of Emacs has CPPFLAGS first, then the flags of all
+  # libraries, and then CFLAGS. But its configure script compiles the checks
+  # with CFLAGS before CPPFLAGS.
+  def include_flag
+    "-I#{File.join(build_deps.prefix, 'include')}"
+  end
+
+  # Keep all words of the inherited CPPFLAGS, CFLAGS, and LDFLAGS. In flags such
+  # as "-framework A -framework B", the repeated word is not a duplicate.
+  def env_CPPFLAGS
+    [include_flag, *ENV.fetch('CPPFLAGS', nil)&.split]
+  end
+
   def env_CFLAGS
     return @env_CFLAGS if @env_CFLAGS
 
-    env = ENV.fetch('CFLAGS', nil)&.split || []
+    env = [include_flag, *ENV.fetch('CFLAGS', nil)&.split]
 
     env << '-O2'
-
-    if options[:native_comp]
-      env += [
-        "-I#{File.join(gcc_info.root_dir, 'include')}",
-        "-I#{File.join(gcc_info.libgccjit_root_dir, 'include')}"
-      ]
-    end
 
     env << '-march=native' if options[:native_march]
     env << '-mtune=native' if options[:native_mtune]
@@ -553,48 +575,34 @@ class Build
     end
 
     if use_nix? && ENV['NIX_CFLAGS_COMPILE']
-      env += ENV['NIX_CFLAGS_COMPILE'].split
+      # Group "-isystem <path>" flags together as a single flag. This allows us
+      # to de-duplicate the flags.
+      env += ENV['NIX_CFLAGS_COMPILE']
+             .split
+             .slice_when { |flag, _next| flag != '-isystem' }
+             .map { |flags| flags.join(' ') }
+             .uniq
     end
 
-    # Group "-isystem <path>" flags together as a single flag. This allows us to
-    # de-duplicate CFLAGS from NIX_CFLAGS_COMPILE.
-    new_env = []
-    isystem_flag = false
-    env.each do |flag|
-      if flag.strip == '-isystem'
-        isystem_flag = true
-      elsif isystem_flag
-        new_env << "-isystem #{flag}"
-        isystem_flag = false
-      else
-        new_env << flag
-      end
-    end
-
-    @env_CFLAGS = new_env.compact.reject(&:empty?).uniq
+    @env_CFLAGS = env
   end
 
   def env_LDFLAGS
     return @env_LDFLAGS if @env_LDFLAGS
 
-    env = ENV.fetch('LDFLAGS', nil)&.split || []
+    # The rpath is for programs that run from the build tree. LibEmbedder
+    # removes it from the finished application.
+    lib_dir = File.join(build_deps.prefix, 'lib')
+    env = ["-L#{lib_dir}", "-Wl,-rpath,#{lib_dir}"]
+
+    env += ENV.fetch('LDFLAGS', nil)&.split || []
 
     # Ensure library re-linking and code signing will work after building.
     env << '-Wl,-headerpad_max_install_names'
 
-    if options[:native_comp]
-      env += [
-        "-L#{gcc_info.lib_dir}",
-        "-L#{gcc_info.darwin_lib_dir}",
-        "-L#{gcc_info.libgccjit_lib_dir}",
-        "-I#{File.join(gcc_info.root_dir, 'include')}",
-        "-I#{File.join(gcc_info.libgccjit_root_dir, 'include')}"
-      ]
-    end
+    env += ENV['NIX_LDFLAGS'].split.uniq if use_nix? && ENV['NIX_LDFLAGS']
 
-    env += ENV['NIX_LDFLAGS'].split if use_nix? && ENV['NIX_LDFLAGS']
-
-    @env_LDFLAGS = env.compact.reject(&:empty?).uniq
+    @env_LDFLAGS = env
   end
 
   def env_LIBRARY_PATH
@@ -602,22 +610,10 @@ class Build
 
     env = ENV.fetch('LIBRARY_PATH', nil)&.split || []
 
-    if options[:native_comp]
-      env += [
-        gcc_info.lib_dir,
-        gcc_info.darwin_lib_dir,
-        gcc_info.libgccjit_lib_dir
-      ]
-    end
-
     # Nix supplies libc and framework stubs matched to its linker, but not the
     # system ncurses stub that Emacs needs. Expose a compatible copy of only
     # that stub so newer host SDK libraries cannot shadow Nix's libraries.
-    env << if use_nix?
-             nix_system_library_stub_dir
-           else
-             command_line_tools_library_path
-           end
+    env << nix_system_library_stub_dir if use_nix?
 
     @env_LIBRARY_PATH = env.compact.reject(&:empty?).uniq
   end
@@ -652,19 +648,20 @@ class Build
 
   def env_PKG_CONFIG_PATH
     env = ENV.fetch('PKG_CONFIG_PATH', nil)&.split(File::PATH_SEPARATOR) || []
+    build_deps_path = File.join(build_deps.prefix, 'lib/pkgconfig')
     tree_sitter_path = tree_sitter_pkg_config_path if options[:tree_sitter]
 
-    return [tree_sitter_path, *env].compact.uniq if use_nix?
+    return [build_deps_path, tree_sitter_path, *env].compact.uniq if use_nix?
 
     @env_PKG_CONFIG_PATH = (
       [
+        build_deps_path,
         tree_sitter_path,
         File.join(brew_dir, 'lib/pkgconfig'),
         File.join(brew_dir, 'share/pkgconfig'),
         File.join(brew_dir, 'opt/expat/lib/pkgconfig'),
         File.join(brew_dir, 'opt/libxml2/lib/pkgconfig'),
         File.join(brew_dir, 'opt/ncurses/lib/pkgconfig'),
-        File.join(brew_dir, 'opt/zlib/lib/pkgconfig'),
         File.join(
           brew_dir,
           'Homebrew/Library/Homebrew/os/mac/pkgconfig',
@@ -711,19 +708,51 @@ class Build
   def compile_env
     return @compile_env if @compile_env
 
-    env = {
+    @compile_env = {
       'CC' => use_nix? ? 'clang' : '/usr/bin/clang',
       'PATH' => env_PATH.join(':'),
-      'PKG_CONFIG_PATH' => env_PKG_CONFIG_PATH.join(':')
+      'PKG_CONFIG_PATH' => env_PKG_CONFIG_PATH.join(':'),
+      'CPPFLAGS' => env_CPPFLAGS.join(' '),
+      'CFLAGS' => env_CFLAGS.join(' '),
+      'LDFLAGS' => env_LDFLAGS.join(' '),
+      # GCC takes an empty value as the current directory, so unset it instead.
+      'LIBRARY_PATH' =>
+        (env_LIBRARY_PATH.join(':') if env_LIBRARY_PATH.any?)
     }
+  end
 
-    if options[:native_comp]
-      env['CFLAGS'] = env_CFLAGS.join(' ')
-      env['LDFLAGS'] = env_LDFLAGS.join(' ')
-      env['LIBRARY_PATH'] = env_LIBRARY_PATH.join(':')
+  def configure_flags
+    local_lisp_path = [
+      ENV.fetch('EMACS_LOCAL_LISP_PATH', '').split(':'),
+      '/Library/Application Support/Emacs/${version}/site-lisp',
+      '/Library/Application Support/Emacs/site-lisp',
+      '/usr/local/share/emacs/site-lisp',
+      '/opt/homebrew/share/emacs/site-lisp'
+    ].flatten.join(':')
+
+    flags = [
+      '--with-ns',
+      '--with-modules',
+      "--enable-locallisppath=#{local_lisp_path}",
+      # Hide Homebrew and MacPorts. Otherwise configure asks them for libgccjit
+      # and puts its path before ours.
+      'ac_cv_prog_BREW=',
+      'ac_cv_path_HAVE_MACPORTS='
+    ]
+    flags << '--with-xwidgets' if options[:xwidgets] && supports_xwidgets?
+    if options[:tree_sitter] && supports_tree_sitter?
+      flags << '--with-tree-sitter'
     end
+    if options[:native_comp]
+      flags << native_comp_configure_flag
+    elsif supports_native_comp?
+      # Emacs 30 and later enable it by default if they find a libgccjit.
+      flags << native_comp_configure_match[1].sub('--with-', '--without-')
+    end
+    flags << '--without-rsvg' if options[:rsvg] == false
+    flags << '--without-dbus' if options[:dbus] == false
 
-    @compile_env = env
+    flags
   end
 
   def compile_source(source)
@@ -742,36 +771,12 @@ class Build
       if options[:native_comp]
         info 'Compiling with native-comp enabled'
         verify_native_comp
-        gcc_info.verify_libgccjit
       end
 
       compile_env.each { |k, v| ENV[k] = v }
 
-      local_lisp_path = [
-        ENV.fetch('EMACS_LOCAL_LISP_PATH', '').split(':'),
-        '/Library/Application Support/Emacs/${version}/site-lisp',
-        '/Library/Application Support/Emacs/site-lisp',
-        '/usr/local/share/emacs/site-lisp',
-        '/opt/homebrew/share/emacs/site-lisp'
-      ].flatten.join(':')
-
-      configure_flags = [
-        '--with-ns',
-        '--with-modules',
-        "--enable-locallisppath=#{local_lisp_path}"
-      ]
-      if options[:xwidgets] && supports_xwidgets?
-        configure_flags << '--with-xwidgets'
-      end
-      if options[:tree_sitter] && supports_tree_sitter?
-        configure_flags << '--with-tree-sitter'
-      end
-      configure_flags << native_comp_configure_flag if options[:native_comp]
-      configure_flags << '--without-rsvg' if options[:rsvg] == false
-      configure_flags << '--without-dbus' if options[:dbus] == false
-
       run_cmd(
-        './configure', *configure_flags.compact,
+        './configure', *configure_flags,
         output_file: 'configure_output.txt'
       )
 
@@ -810,6 +815,58 @@ class Build
     fatal 'Build failed.' unless File.exist?(emacs_app)
 
     emacs_app
+  end
+
+  # Fails if the compiler found a header of our packages somewhere else. The
+  # dependency files omit system headers, such as those that Nix adds with
+  # -isystem, so ours must also be listed for the files that need them.
+  def verify_headers(source)
+    include_dir = File.join(build_deps.prefix, 'include')
+    names = Dir[File.join(include_dir, '**', '*.h')].map do |header|
+      header.sub(include_dir, '')
+    end
+    deps_dir = File.join(source, 'src', 'deps')
+
+    Dir[File.join(deps_dir, '*.d')].each do |file|
+      foreign = header_paths(file).find do |header|
+        header.end_with?(*names) && !header.start_with?("#{include_dir}/")
+      end
+      next if foreign.nil?
+
+      fatal "#{file} has #{foreign}, which is not from #{include_dir}"
+    end
+
+    required = { 'decompress.d' => 'zlib.h', 'bignum.d' => 'gmp.h' }
+    required['comp.d'] = 'libgccjit.h' if options[:native_comp]
+
+    required.each do |name, header|
+      file = File.join(deps_dir, name)
+      own = File.join(include_dir, header)
+      next if File.exist?(file) && header_paths(file).include?(own)
+
+      fatal "#{file} does not have #{own}, so another #{header} was used"
+    end
+  end
+
+  # Returns the absolute paths in a dependency file of the compiler.
+  def header_paths(file)
+    File.read(file).split
+        .map { |header| header.chomp(':') }
+        .select { |header| header.start_with?('/') }
+        .map { |header| File.expand_path(header) }
+  end
+
+  # Fails if Emacs is linked to another copy of a library of our packages.
+  def verify_links(app)
+    binary = Dir[File.join(app, 'Contents', 'MacOS', 'Emacs{-bin,}')].first
+    install_names = build_deps.libraries.map { |lib| lib[:install_name] }
+
+    (MachO.open(binary).linked_dylibs - install_names).each do |linked|
+      # Libraries of macOS do not exist as files.
+      id = File.exist?(linked) ? MachO.open(linked).dylib_id : linked
+      own = build_deps.library_path(id)
+      fatal "#{binary} is linked to #{linked} instead of #{own}" if own
+    end
   end
 
   def create_build_dir(app)
@@ -1027,9 +1084,8 @@ class Build
     ;;; Commentary:
 
     ;; This file contains macOS specific startup actions for self-contained
-    ;; macOS *.app bundles.  It enables native-compilation via a bundled
-    ;; libgccjit, and for bundled C-sources to be found for documentation
-    ;; purposes,
+    ;; macOS *.app bundles.  It allows bundled C-sources to be found for
+    ;; documentation purposes.
 
     ;;; Code:
 
@@ -1045,33 +1101,10 @@ class Build
         (when (file-directory-p src-dir)
           (setq source-directory (file-name-directory src-dir)))))
 
-    (defun macos-startup--setup-library-path ()
-      "Configure LIBRARY_PATH env var for native compilation on macOS.
-
-    Ensures LIBRARY_PATH includes paths to the libgccjit and gcc libraries
-    which are bundled into the .app bundle.  This allows native compilation
-    to work without any external system dependencies aside from Xcode."
-      (let* ((new-paths
-              (list (expand-file-name "../Frameworks/gcc/lib" invocation-directory)
-                    (expand-file-name "../Frameworks/gcc/lib/apple-darwin" invocation-directory)
-                    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib"))
-             (valid-paths (delq nil (mapcar (lambda (path)
-                                              (when (file-directory-p path)
-                                                path))
-                                            new-paths)))
-             (existing-paths (split-string (or (getenv "LIBRARY_PATH") "") ":" t))
-             (unique-paths (delete-dups (append valid-paths existing-paths))))
-
-        (when unique-paths
-          (setenv "LIBRARY_PATH" (mapconcat 'identity unique-paths path-separator)))))
-
     (defun macos-startup--init ()
       "Perform macOS specific startup operations."
       (when (macos-startup--in-app-bundle-p)
-        (macos-startup--set-source-directory)
-        (when (and (fboundp 'native-comp-available-p)
-                   (native-comp-available-p))
-          (macos-startup--setup-library-path))))
+        (macos-startup--set-source-directory)))
 
     (add-hook 'after-pdump-load-hook #'macos-startup--init)
 
@@ -1278,28 +1311,6 @@ class Build
       }
     end
 
-    if effective_version == 28
-      p << {
-        replace: [
-          'configure.ac',
-          'grep libgccjit.so\$',
-          'grep -E \'libgccjit\.(so|dylib)$\''
-        ],
-        allow_failure: true
-      }
-    end
-
-    if (28..29).include?(effective_version)
-      p << {
-        replace: [
-          'configure.ac',
-          'grep -E \'libgccjit\.(so|dylib)$\'',
-          'grep -E \'libgccjit\.(so|dylib)$\' | tail -1'
-        ],
-        allow_failure: true
-      }
-    end
-
     # Optional patches.
 
     if options[:no_frame_refocus] && (27..29).include?(effective_version)
@@ -1479,10 +1490,6 @@ class AbstractEmbedder
     @invocation_dir ||= File.join(app, 'Contents', 'MacOS')
   end
 
-  def bin
-    @bin ||= File.join(invocation_dir, 'Emacs')
-  end
-
   def bin_dir
     @bin_dir ||= File.join(invocation_dir, 'bin')
   end
@@ -1659,53 +1666,48 @@ class IconEmbedder < AbstractEmbedder
 end
 
 class LibEmbedder < AbstractEmbedder
+  SYSTEM_DIRS = ['/usr/lib', '/System'].freeze
+
+  attr_reader :build_deps
   attr_reader :lib_sources
   attr_reader :extra_libs
   attr_reader :relink_eln_files
 
-  def initialize(app, sources = [], extra_libs = [], relink_eln_files: true)
+  # Libraries can come from the prefix of build_deps and from source, which is
+  # the directory of Nix or Homebrew.
+  def initialize(
+    app, build_deps, source, extra_libs = [], relink_eln_files: true
+  )
     super(app)
 
-    @lib_sources = sources
+    @build_deps = build_deps
+    @lib_sources = [build_deps.prefix, source]
     @extra_libs = extra_libs
     @relink_eln_files = relink_eln_files
+
+    # File name in the application of each library, by its real path.
+    @libraries = {}
+    # Old and new install names for each file, by the path of the original.
+    @relinks = Hash.new { |hash, file| hash[file] = {} }
   end
 
   def embed
     info 'Bundling shared libraries into Emacs.app...'
 
-    binary = "#{bin}-bin" if File.exist?("#{bin}-bin")
-    binary ||= bin
-
-    FileUtils.cd(File.dirname(app)) do
-      rpath = File.join(
-        '@executable_path', relative_path(File.dirname(binary), lib_dir)
-      )
-
-      copy, relink = build_bundle_plan(binary)
-
-      extra_libs.each do |lib|
-        extras_copy, extras_relink = build_bundle_plan(
-          lib, copy_macho_file: true
-        )
-        copy.concat(extras_copy)
-        relink.concat(extras_relink)
-      end
-
-      if relink_eln_files && eln_files.any?
-        info "Bundling shared libraries for #{eln_files.size} *.eln files " \
-             'within Emacs.app'
-
-        eln_files.each do |f|
-          eln_copy, eln_relink = build_bundle_plan(f)
-          copy.concat(eln_copy)
-          relink.concat(eln_relink)
-        end
-      end
-
-      bundle_libs(copy.uniq, relink.uniq)
-      set_rpath(binary, rpath)
+    files = programs.dup
+    if relink_eln_files && eln_files.any?
+      info "Bundling shared libraries for #{eln_files.size} *.eln files " \
+           'within Emacs.app'
+      files += eln_files
     end
+
+    files.each { |file| plan_links(file) }
+    extra_libs.each { |lib| add_library(prefer_own(File.realpath(lib))) }
+
+    copy_libraries
+    files.each { |file| relink(file) }
+    programs.each { |file| replace_rpaths(file) }
+    embed_package_files
   end
 
   private
@@ -1714,20 +1716,37 @@ class LibEmbedder < AbstractEmbedder
     @eln_files ||= Dir[File.join(app, 'Contents', '**', '*.eln')]
   end
 
-  def set_rpath(macho_file, rpath)
-    return if rpath.nil? || rpath == ''
-
-    mf = MachO.open(macho_file)
-
-    return if mf.rpaths.include?(rpath)
-
-    debug "Setting rpath for '#{relative_app_path(macho_file)}' to: #{rpath}"
-    mf.add_rpath(rpath)
-    while_writable(macho_file) { mf.write! }
+  # All programs in the application, such as Emacs and emacsclient.
+  def programs
+    @programs ||= Dir.glob(
+      File.join(invocation_dir, '**', '*'), File::FNM_DOTMATCH
+    ).select { |file| program?(file) }
   end
 
-  def resolve_dylib_path(path, loader_path: nil, rpaths: nil)
-    abs = path.gsub('@executable_path', invocation_dir)
+  def program?(file)
+    File.file?(file) && !File.symlink?(file) && MachO.open(file).executable?
+  rescue MachO::NotAMachOError
+    false
+  end
+
+  # Lets a program find libraries only in the application. Rpaths of the build
+  # can lead to other copies.
+  def replace_rpaths(program)
+    rpath = File.join(
+      '@executable_path', relative_path(File.dirname(program), lib_dir)
+    )
+
+    debug "Setting rpath for '#{relative_app_path(program)}' to: #{rpath}"
+    mf = MachO.open(program)
+    mf.rpaths.uniq.each { |old| mf.delete_rpath(old, uniq: true) }
+    mf.add_rpath(rpath)
+    while_writable(program) { mf.write! }
+  end
+
+  def resolve_dylib_path(
+    path, executable_path: invocation_dir, loader_path: nil, rpaths: nil
+  )
+    abs = path.gsub('@executable_path', executable_path)
     abs = abs.gsub('@loader_path', loader_path) if loader_path
 
     if abs.include?('@rpath')
@@ -1744,106 +1763,110 @@ class LibEmbedder < AbstractEmbedder
     end
   end
 
-  def build_bundle_plan(macho_file, copy_macho_file: false)
-    macho_file = File.expand_path(macho_file)
+  # Finds the libraries that a file is linked to, and what they are linked to.
+  def plan_links(macho_file)
+    debug "Calculating bundling instructions for: #{macho_file}"
+
     loader_path = File.dirname(macho_file)
     mf = MachO.open(macho_file)
-
-    if macho_file.start_with?(app)
-      debug 'Calculating bundling instructions for: ' \
-            "#{relative_app_path(macho_file)}"
-    else
-      debug "Calculating bundling instructions for: #{macho_file}"
-    end
-
+    dirs = { loader_path: loader_path }
+    dirs[:executable_path] = loader_path if mf.executable?
     rpaths = mf.rpaths.map do |r|
-      resolve_dylib_path(r, loader_path: loader_path, rpaths: [loader_path])
+      resolve_dylib_path(r, **dirs, rpaths: [loader_path])
     end
 
-    copy = []
-    relink = []
+    mf.dylib_load_commands.each do |command|
+      linked = command.name.to_s
+      resolved = resolve_dylib_path(
+        linked, **dirs, rpaths: rpaths + [loader_path]
+      )
+      next unless embed?(resolved, macho_file)
 
-    relink_target_file = macho_file
-
-    if copy_macho_file
-      macho_basename = File.basename(macho_file)
-      macho_copy_target = File.join(lib_dir, macho_basename)
-      relink_target_file = macho_copy_target
-      copy << {
-        source: macho_file,
-        target: macho_copy_target,
-        dylib_id: File.join('@rpath', macho_basename)
-      }
+      source = prefer_own(resolved)
+      debug "-- Resolved '#{linked}' to: #{source}"
+      verify_compatibility(source, command, macho_file)
+      @relinks[macho_file][linked] = "@rpath/#{add_library(source)}"
     end
-
-    mf.linked_dylibs.each do |linked_dylib|
-      debug "-- Processing shared library: #{linked_dylib}"
-
-      lib_filepath = resolve_dylib_path(
-        linked_dylib,
-        loader_path: loader_path,
-        rpaths: rpaths + [loader_path]
-      )
-
-      fatal "Could not resolve path for '#{linked_dylib}'" if lib_filepath.nil?
-
-      debug "-- -- Resolved to: #{lib_filepath}" if linked_dylib != lib_filepath
-
-      # Only bundle libraries from lib_sources.
-      unless lib_sources.any? { |p| lib_filepath.start_with?(p) }
-        debug "-- -- Skipping, not from lib_sources: #{lib_sources.join(', ')}"
-        next
-      end
-
-      unless File.exist?(lib_filepath)
-        warn "-- -- Skipping, shared library '#{lib_filepath}' does not exist"
-        next
-      end
-
-      lib_basename = File.basename(lib_filepath)
-      copy_target = File.join(lib_dir, lib_basename)
-      new_dylib_id = File.join('@rpath', lib_basename)
-
-      copy.push(
-        source: lib_filepath,
-        target: copy_target,
-        dylib_id: new_dylib_id
-      )
-      relink.push(
-        target_file: relink_target_file,
-        old: linked_dylib,
-        new: new_dylib_id
-      )
-
-      sub_copy, sub_relink = build_bundle_plan(
-        lib_filepath, copy_macho_file: true
-      )
-
-      copy.concat(sub_copy)
-      relink.concat(sub_relink)
-    end
-
-    [copy.uniq, relink.uniq]
   end
 
-  def bundle_libs(copy, relink)
-    copy.each do |instruction|
-      source = instruction[:source]
-      target = instruction[:target]
-      dylib_id = instruction[:dylib_id]
+  def embed?(library, consumer)
+    return false if [File.realpath(app), *SYSTEM_DIRS].any? do |dir|
+      below?(library, dir)
+    end
 
-      next if File.exist?(target)
+    if lib_sources.none? { |dir| below?(library, dir) }
+      fatal "#{consumer} is linked to #{library}, which is not from " \
+            "#{lib_sources.join(' or ')}"
+    end
+    unless File.exist?(library)
+      fatal "#{consumer} is linked to #{library}, which does not exist"
+    end
 
-      debug "Copying '#{source}' to: " \
-            "'#{relative_app_path(target)}' ('#{dylib_id}')"
-      FileUtils.mkdir_p(File.dirname(target))
+    true
+  end
+
+  def below?(path, dir)
+    path.start_with?("#{dir}/")
+  end
+
+  # Returns our copy of a library if there is one. The install name decides,
+  # because file names differ. Nix has libz.1.3.1.dylib, for example.
+  def prefer_own(library)
+    return library if below?(library, build_deps.prefix)
+
+    build_deps.library_path(MachO.open(library).dylib_id) || library
+  end
+
+  def verify_compatibility(source, command, consumer)
+    own = build_deps.libraries.find { |lib| lib[:path] == source }
+    return if own.nil?
+
+    number = command.compatibility_version
+    wanted = [number >> 16, (number >> 8) & 0xff, number & 0xff].join('.')
+    version = own[:compatibility_version]
+    return if Gem::Version.new(version) >= Gem::Version.new(wanted)
+
+    fatal "#{consumer} needs the compatibility version #{wanted} of " \
+          "#{command.name}, but #{source} has #{version}"
+  end
+
+  # Returns the file name of the library in the application.
+  def add_library(source)
+    return @libraries[source] if @libraries.key?(source)
+
+    @libraries[source] = unique_name(source)
+    plan_links(source)
+    @libraries[source]
+  end
+
+  # Nix can have two different libraries with the same file name, such as
+  # libiconv.2.dylib, and each consumer needs the one that it was linked to.
+  def unique_name(source)
+    name = File.basename(source)
+    other = @libraries.key(name)
+    return name if other.nil?
+
+    if [source, other].any? { |lib| below?(lib, build_deps.prefix) }
+      fatal "#{other} and #{source} have the same file name"
+    end
+
+    stem = File.basename(name, '.dylib')
+    number = 2
+    number += 1 while @libraries.value?("#{stem}-#{number}.dylib")
+    "#{stem}-#{number}.dylib"
+  end
+
+  def copy_libraries
+    FileUtils.mkdir_p(lib_dir)
+
+    @libraries.each do |source, name|
+      target = File.join(lib_dir, name)
+      debug "Copying '#{source}' to: '#{relative_app_path(target)}'"
       cmd('cp', '-pRL', source, target)
-
-      next if dylib_id.nil? || dylib_id == ''
 
       while_writable(target) do
         file = MachO.open(target)
-        file.change_dylib_id(dylib_id)
+        file.change_dylib_id("@rpath/#{name}")
 
         # Remove all rpaths except for @loader_path. Any other rpaths present in
         # embedded libraries will potentially cause issues.
@@ -1852,485 +1875,52 @@ class LibEmbedder < AbstractEmbedder
 
         file.write!
       end
-    end
-
-    relink_files = relink.group_by { |r| r[:target_file] }
-    relink_files.each do |target_file, relinks|
-      debug "Changing linked dylibs in: '#{relative_app_path(target_file)}'"
-      mf = MachO.open(target_file)
-      changed = false
-
-      grouped = relinks.group_by { |r| r[:old] }
-      grouped.each do |old_dylib, r|
-        new_dylib = r.first[:new]
-        debug "-- Relinking '#{old_dylib}' as: '#{new_dylib}'"
-        unless mf.linked_dylibs.include?(old_dylib)
-          warn "-- -- Skipping, not linked: #{old_dylib}"
-          next
-        end
-
-        mf.change_install_name(old_dylib, new_dylib)
-        changed = true
-      end
-
-      while_writable(target_file) { mf.write! } if changed
-    end
-  end
-end
-
-class GccLibEmbedder < AbstractEmbedder
-  attr_reader :gcc_info
-
-  def initialize(app, gcc_info)
-    super(app)
-    @gcc_info = gcc_info
-  end
-
-  def embed
-    if embedded?
-      info 'libgccjit already embedded in Emacs.app'
-      return
-    end
-
-    info 'Bundling libgccjit into Emacs.app'
-
-    if gcc_info.lib_dir.empty?
-      fatal "No suitable GCC lib dir found in #{gcc_info.root_dir}"
-    end
-
-    FileUtils.mkdir_p(target_dir)
-    run_cmd(
-      'rsync', '-rlptD',
-      # Exclude lib symlink which points at itself when using nix.
-      '--exclude', 'lib',
-      # Exclude gcc directory which holds apple-darwin libs, we copy those
-      # separately.
-      '--exclude', 'gcc',
-      File.join(source_dir, ''), target_dir
-    )
-    run_cmd('chmod', '-R', 'u+w', target_dir)
-    tidy_lib_rpaths(target_dir)
-
-    FileUtils.mkdir_p(target_darwin_dir)
-    run_cmd(
-      'rsync', '-rlptD',
-      File.join(source_darwin_dir, ''), target_darwin_dir
-    )
-    run_cmd('chmod', '-R', 'u+w', target_darwin_dir)
-    tidy_lib_rpaths(target_darwin_dir)
-
-    FileUtils.rm(Dir[File.join(target_dir, '**', '.DS_Store')], force: true)
-
-    return unless target_darwin_dir != sanitized_target_darwin_dir
-
-    run_cmd('mv', target_darwin_dir, sanitized_target_darwin_dir)
-  end
-
-  private
-
-  # Remove all rpaths from Mach-O library files except for @loader_path.
-  def tidy_lib_rpaths(directory)
-    Dir[File.join(directory, '**', '*.{dylib,so}')].each do |file_path|
-      next if File.symlink?(file_path)
-
-      begin
-        mf = MachO.open(file_path)
-      rescue MachO::NotAMachOError
-        next
-      end
-
-      rpaths = mf.rpaths.reject { |r| r == '@loader_path' }
-      next if rpaths.none?
-
-      debug "Tidying up rpaths from: #{relative_app_path(file_path)}"
-      rpaths.each { |r| mf.delete_rpath(r) }
-      mf.write!
+      relink(target, @relinks[source])
     end
   end
 
-  def embedded?
-    Dir[File.join(target_dir, 'libgcc*')].any?
-  end
+  def relink(file, links = @relinks[file])
+    return if links.empty?
 
-  def target_dir
-    File.join(lib_dir, gcc_info.target_lib_dir)
-  end
-
-  def target_darwin_dir
-    File.join(lib_dir, gcc_info.target_darwin_lib_dir)
-  end
-
-  def sanitized_target_darwin_dir
-    File.join(lib_dir, gcc_info.sanitized_target_darwin_lib_dir)
-  end
-
-  def source_dir
-    gcc_info.lib_dir
-  end
-
-  def source_darwin_dir
-    gcc_info.darwin_lib_dir
-  end
-end
-
-class GccInfo
-  include Output
-  include System
-
-  def initialize(use_nix: false)
-    @use_nix = use_nix
-  end
-
-  def use_nix?
-    @use_nix
-  end
-
-  def root_dir
-    @root_dir ||=
-      if use_nix?
-        libgccjit_root_dir
-      else
-        `brew --prefix gcc`.chomp
-      end
-  end
-
-  def major_version
-    @major_version ||=
-      if use_nix?
-        libgccjit_major_version
-      else
-        File.basename(lib_dir)
-      end
-  end
-
-  def lib_dir
-    @lib_dir ||=
-      if use_nix?
-        File.join(root_dir, 'lib')
-      else
-        Dir[File.join(root_dir, 'lib/gcc/*/libgcc*')]
-          .map { |path| File.dirname(path) }
-          .select { |path| File.basename(path).match(/^\d+$/) }
-          .max_by { |path| File.basename(path).to_i }
-      end
-  end
-
-  def target_lib_dir
-    File.join('gcc', 'lib')
-  end
-
-  def darwin_lib_dir
-    return @darwin_lib_dir if @darwin_lib_dir
-
-    search_path = File.join(lib_dir, 'gcc/*apple-darwin*/*')
-
-    @darwin_lib_dir ||= Dir[search_path].max_by do |path|
-      vers = []
-
-      unless use_nix?
-        matches = File.basename(File.dirname(path)).match(/darwin(\d+)$/)
-        vers << matches[1].to_i if matches
-      end
-
-      vers << File.basename(path).split('.').map(&:to_i)
-      vers.flatten
+    debug "Changing linked dylibs in: '#{relative_app_path(file)}'"
+    mf = MachO.open(file)
+    links.each do |old, new|
+      debug "-- Relinking '#{old}' as: '#{new}'"
+      mf.change_install_name(old, new)
     end
+    while_writable(file) { mf.write! }
   end
 
-  def target_darwin_lib_dir
-    File.join('gcc', 'lib', 'apple-darwin')
-  end
+  # Embeds what else our packages need or require, if a library of them is used.
+  def embed_package_files
+    libs = build_deps.libraries.select { |lib| @libraries.key?(lib[:path]) }
 
-  # Sanitize folder name with full "MAJOR.MINOR.PATCH" version number to just
-  # the MAJOR version. Apple's codesign CLI tool throws a "bundle format
-  # unrecognized" error if there are any folders with two dots in their name
-  # within the Emacs.app application bundle.
-  def sanitized_target_darwin_lib_dir
-    @sanitized_target_darwin_lib_dir ||=
-      File.join(
-        File.dirname(target_darwin_lib_dir),
-        File.basename(target_darwin_lib_dir).gsub('.', '_')
-      )
-  end
-
-  def app_bundle_target_lib_dir
-    @app_bundle_target_lib_dir ||=
-      relative_path(
-        embedder.invocation_dir,
-        File.join(embedder.lib_dir, target_lib_dir)
-      )
-  end
-
-  def app_bundle_target_darwin_lib_dir
-    @app_bundle_target_darwin_lib_dir ||=
-      relative_path(
-        embedder.invocation_dir,
-        File.join(embedder.lib_dir, sanitized_target_darwin_lib_dir)
-      )
-  end
-
-  def libgccjit_root_dir
-    @libgccjit_root_dir ||=
-      if use_nix?
-        ENV['NIX_LIBGCCJIT_ROOT']&.strip
-      else
-        `brew --prefix libgccjit`.chomp
+    libs.map { |lib| lib[:package] }.uniq.each do |package|
+      build_deps.support_archives(package).each do |file|
+        embed_support_archive(file.sub('lib/', ''))
       end
-  end
-
-  def libgccjit_major_version
-    @libgccjit_major_version ||=
-      if use_nix?
-        # rubocop:disable Style/SafeNavigationChainLength
-        ENV['NIX_LIBGCCJIT_VERSION']&.strip&.split('.')&.first
-        # rubocop:enable Style/SafeNavigationChainLength
-      else
-        File.basename(libgccjit_lib_dir.to_s)
-      end
-  end
-
-  def libgccjit_lib_dir
-    @libgccjit_lib_dir ||=
-      if use_nix?
-        Dir[File.join(libgccjit_root_dir, 'lib/libgccjit*.dylib')]
-          .map { |path| File.dirname(path) }.first
-      else
-        Dir[
-          File.join(libgccjit_root_dir, 'lib/gcc/*/libgccjit*.dylib'),
-          File.join(libgccjit_root_dir, 'lib/gcc/*/libgccjit.so*'),
-        ]
-          .map { |path| File.dirname(path) }
-          .select { |path| File.basename(path).match(/^\d+$/) }
-          .max_by { |path| File.basename(path).to_i }
-      end
-  end
-
-  def verify_libgccjit
-    fatal 'gcc not installed' unless Dir.exist?(root_dir)
-    fatal 'libgccjit not installed' unless Dir.exist?(libgccjit_root_dir)
-
-    if libgccjit_lib_dir.empty?
-      fatal "Detected libgccjit (#{libgccjit_root_dir}) does not have any " \
-            'libgccjit.so* files. Please try reinstalling libgccjit: ' \
-            'brew reinstall libgccjit'
-    end
-
-    if use_nix?
-      Dir[File.join(libgccjit_lib_dir, 'libgccjit*.dylib')]
-        .each { |path| clean_macho_binary(path) }
-
-      # No need to verify gcc vs libgccjit for Nix, as we can pull everything we
-      # need from the libgccjit package. On homebrew we need to pull parts from
-      # gcc and parts from libgccjit, hence we need to ensure versions match.
-      return
-    end
-
-    return if major_version == libgccjit_major_version
-
-    fatal <<~TEXT
-      Detected GCC and libgccjit library paths do not belong to the same major
-      version of GCC. Detected paths:
-        - #{lib_dir}
-        - #{libgccjit_lib_dir}
-    TEXT
-  end
-
-  def get_binding # rubocop:disable Naming/AccessorMethodName
-    binding
-  end
-
-  private
-
-  def embedder
-    @embedder ||= AbstractEmbedder.new(Dir.mktmpdir(%w[Emacs .app]))
-  end
-
-  def relative_path(base, path)
-    Pathname.new(path).relative_path_from(Pathname.new(base)).to_s
-  end
-
-  def clean_macho_binary(path)
-    debug "Checking for duplicate RPATHs in #{path}"
-    macho_cleaner = MachOCleaner.new(path)
-    return unless macho_cleaner.duplicate_rpaths?
-
-    begin
-      info "Removing duplicate RPATHs from #{path}"
-      macho_cleaner.clean!
-      debug 'Cleaned duplicate RPATHs successfully!'
-    rescue MachOCleaner::PermissionError => e
-      warn "Could not remove duplicate RPATHs from #{path}: #{e.message}"
-      if ENV['USER'] == 'root'
-        fatal "Could not remove duplicate RPATHs from #{path}: #{e.message}"
-      else
-        warn '================================================================='
-        warn "Attempting to clean duplicate RPATHs from #{path} as root"
-        warn '================================================================='
-        run_cmd('sudo', $PROGRAM_NAME, '--clean-macho-binary', path)
-      end
-    end
-  end
-end
-
-# MachOCleaner is a class that cleans up a Mach-O file by removing all duplicate
-# RPATH load commands. This ensures compatibility with macOS 15.4 and later,
-# which refuses to load binaries and shared libraries with duplicate RPATHs.
-class MachOCleaner
-  include Output
-  include System
-
-  class PermissionError < StandardError
-    def initialize(file, message = nil)
-      @file = file
-      super(message || "Insufficient permissions to modify #{file}")
-    end
-
-    attr_reader :file
-  end
-
-  attr_reader :file
-
-  def initialize(file_path, backup: true)
-    @file = file_path
-    @backup = backup
-
-    validate_file!
-  end
-
-  def backup?
-    @backup
-  end
-
-  # Main cleaning method - removes duplicate RPATH commands
-  def clean!
-    duplicate_paths = find_duplicate_rpaths(macho_object)
-    return if duplicate_paths.empty?
-
-    backup_file! if backup?
-
-    while_writable(@file) do
-      duplicate_paths.each do |rpath|
-        remove_rpath_with_install_name_tool!(rpath)
+      build_deps.licenses(package).each do |file|
+        copy_resource(file, file.sub('share/', ''))
       end
     end
   end
 
-  # Check if file has duplicate RPATH commands
-  def duplicate_rpaths?
-    count_duplicate_rpaths(macho_object).positive?
+  # These files are resources because codesign treats everything in Frameworks
+  # as code. The library finds them through the link beside it.
+  def embed_support_archive(file)
+    copy_resource(File.join('lib', file), file)
+
+    dir = File.dirname(file)
+    link = File.join(frameworks_dir, dir)
+    return if File.symlink?(link)
+
+    File.symlink(File.join('..', 'Resources', dir), link)
   end
 
-  # Return total number of RPATH commands
-  def rpath_count
-    count_rpaths(macho_object)
-  end
-
-  # Return number of duplicate RPATH commands
-  def duplicate_rpath_count
-    count_duplicate_rpaths(macho_object)
-  end
-
-  private
-
-  # Validate that the file exists and is readable
-  def validate_file!
-    fatal "File does not exist: #{@file}" unless File.exist?(@file)
-    return if File.readable?(@file)
-
-    fatal "File is not readable: #{@file}"
-  end
-
-  # Load and memoize the Mach-O object
-  def macho_object
-    return @macho_object if @macho_object
-
-    begin
-      @macho_object = MachO.open(@file)
-    rescue MachO::MachOError => e
-      fatal "Not a valid Mach-O file: #{@file} (#{e.message})"
-    end
-
-    unless @macho_object.respond_to?(:rpaths)
-      fatal "Unsupported Mach-O file type: #{@file}"
-    end
-
-    @macho_object
-  end
-
-  def backup_file!
-    backup_file = "#{@file}.bak"
-    if File.exist?(backup_file)
-      debug "Backup file already exists: #{backup_file}"
-      return
-    end
-
-    FileUtils.cp(@file, backup_file)
-    debug "Backed up #{@file} to #{backup_file}"
-  rescue Errno::EPERM, Errno::EACCES => e
-    raise PermissionError.new(
-      backup_file, "Cannot create backup file: #{e.message}"
-    )
-  end
-
-  # Temporarily make file writable, execute block, then restore permissions
-  def while_writable(file)
-    # Check if file is already writable to avoid unnecessary permission changes
-    if File.writable?(file)
-      yield
-      return
-    end
-
-    original_mode = File.stat(file).mode
-
-    begin
-      File.chmod(0o755, file)
-    rescue Errno::EPERM, Errno::EACCES => e
-      raise PermissionError.new(
-        file, "Cannot change file permissions: #{e.message}"
-      )
-    end
-
-    yield
-  ensure
-    if File.exist?(file) && original_mode
-      begin
-        File.chmod(original_mode, file)
-      rescue Errno::EPERM, Errno::EACCES
-        # Log warning but don't fail - file was already modified successfully
-        warn "Warning: Could not restore original permissions for #{file}"
-      end
-    end
-  end
-
-  # Find duplicate RPATH commands in a Mach-O file
-  def find_duplicate_rpaths(macho_file)
-    seen = Set.new
-    duplicates = []
-
-    macho_file.rpaths.each do |rpath|
-      if seen.include?(rpath)
-        duplicates << rpath
-      else
-        seen.add(rpath)
-      end
-    end
-
-    duplicates
-  end
-
-  # Remove an RPATH using install_name_tool
-  def remove_rpath_with_install_name_tool!(rpath)
-    run_cmd('install_name_tool', '-delete_rpath', rpath, @file)
-  end
-
-  # Count total RPATH commands in a Mach-O file
-  def count_rpaths(macho_file)
-    macho_file.rpaths.size
-  end
-
-  # Count duplicate RPATH commands in a Mach-O file
-  def count_duplicate_rpaths(macho_file)
-    find_duplicate_rpaths(macho_file).size
+  def copy_resource(source, target)
+    target = File.join(resources_dir, target)
+    FileUtils.mkdir_p(File.dirname(target))
+    cmd('cp', '-pRL', File.join(build_deps.prefix, source), target)
   end
 end
 
@@ -2387,8 +1977,7 @@ class CLIOptions
       archive: true,
       archive_keep: false,
       patches: [],
-      log_level: 'info',
-      clean_macho_binary: nil
+      log_level: 'info'
     }
   end
 
@@ -2620,11 +2209,6 @@ class CLIOptions
         '--plan FILE',
         'Follow given plan file, instead of using given git ref/sha'
       ) { |v| options[:plan] = v }
-
-      opts.on(
-        '--clean-macho-binary FILE',
-        'Tool to clean duplicate RPATHs from given Mach-O binary.'
-      ) { |v| options[:clean_macho_binary] = v }
     end
   end
 end
@@ -2641,17 +2225,6 @@ if __FILE__ == $PROGRAM_NAME
       build.print_info
     elsif cli_options[:preview]
       build.print_preview
-    elsif cli_options[:clean_macho_binary]
-      macho_cleaner = MachOCleaner.new(cli_options[:clean_macho_binary])
-
-      if macho_cleaner.duplicate_rpaths?
-        build.info 'Removing duplicate RPATHs from ' \
-                   "#{cli_options[:clean_macho_binary]}..."
-        macho_cleaner.clean!
-        build.info 'Cleaned duplicate RPATHs successfully!'
-      else
-        build.info 'No duplicate RPATHs found.'
-      end
     else
       build.build
     end

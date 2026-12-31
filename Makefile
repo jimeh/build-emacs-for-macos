@@ -144,6 +144,11 @@ nix-flake-update:
 	nix flake update \
 	&& $(MAKE) flake.pkgs
 
+# Update build-deps.lock.json. Set TAGS to lock or add specific releases.
+.PHONY: update-build-deps
+update-build-deps:
+	scripts/update-build-deps $(TAGS)
+
 .SILENT: flake-package-versions
 flake-package-versions:
 	nix develop --command bash -c \
