@@ -32,6 +32,8 @@ RSpec.describe 'Build environment' do
 
   around do |example|
     original_env = ENV.to_h
+    %w[CPPFLAGS CFLAGS LDFLAGS LIBRARY_PATH NIX_CFLAGS_COMPILE NIX_LDFLAGS]
+      .each { |name| ENV.delete(name) }
     begin
       example.run
     ensure
@@ -86,7 +88,8 @@ RSpec.describe 'Build environment' do
 
         expect(env['CPPFLAGS'])
           .to eq("-I#{deps.prefix}/include -I/inherited/include")
-        expect(env['CFLAGS']).to start_with('-I/inherited/cflags -O2')
+        expect(env['CFLAGS'])
+          .to start_with("-I#{deps.prefix}/include -I/inherited/cflags -O2")
         expect(env['LDFLAGS']).to start_with(
           "-L#{deps.prefix}/lib -Wl,-rpath,#{deps.prefix}/lib -L/inherited/lib"
         )
@@ -95,6 +98,35 @@ RSpec.describe 'Build environment' do
           "#{deps.prefix}/lib/pkgconfig:"
         )
         expect(env['LDFLAGS'].end_with?('-L/nix/lib')).to be(use_nix)
+      end
+    end
+  end
+
+  [true, false].product([true, false]).each do |use_nix, native_comp|
+    it 'keeps repeated words of inherited flags with ' \
+       "use_nix: #{use_nix} and native_comp: #{native_comp}" do
+      ENV['CPPFLAGS'] = '-isystem /a -isystem /b'
+      ENV['CFLAGS'] = '-include a.h -include b.h -O2'
+      ENV['LDFLAGS'] = '-framework A -framework B'
+      ENV['NIX_CFLAGS_COMPILE'] = '-isystem /c -isystem /d -isystem /c -Wx -Wx'
+      ENV['NIX_LDFLAGS'] = '-L/c -L/d -L/c'
+
+      with_build_environment(use_nix: use_nix) do |build, *|
+        build.options[:native_comp] = native_comp
+        include_flag = "-I#{deps.prefix}/include"
+        lib_dir = "#{deps.prefix}/lib"
+        nix_cflags = ' -isystem /c -isystem /d -Wx' if use_nix
+        nix_ldflags = ' -L/c -L/d' if use_nix
+
+        expect(build.send(:env_CPPFLAGS).join(' '))
+          .to eq("#{include_flag} -isystem /a -isystem /b")
+        expect(build.send(:env_CFLAGS).join(' ')).to eq(
+          "#{include_flag} -include a.h -include b.h -O2 -O2#{nix_cflags}"
+        )
+        expect(build.send(:env_LDFLAGS).join(' ')).to eq(
+          "-L#{lib_dir} -Wl,-rpath,#{lib_dir} -framework A -framework B " \
+          "-Wl,-headerpad_max_install_names#{nix_ldflags}"
+        )
       end
     end
   end
@@ -268,7 +300,11 @@ RSpec.describe 'Build environment' do
   end
 
   describe 'header check' do
-    let(:own) { "#{deps.prefix}/include/libgccjit.h" }
+    let(:own) do
+      { 'decompress.d' => 'zlib.h', 'bignum.d' => 'gmp.h',
+        'comp.d' => 'libgccjit.h' }
+        .transform_values { |header| "#{deps.prefix}/include/#{header}" }
+    end
 
     def verify(files, native_comp: true)
       with_build_environment(use_nix: true) do |build, root_dir, *|
@@ -286,23 +322,40 @@ RSpec.describe 'Build environment' do
       # pkg-config gives paths like the second one.
       relative = "#{deps.prefix}/lib/pkgconfig/../../include/sub/other.h"
       expect do
-        verify({ 'comp.d' => "#{own} /nix/include/foo.h",
-                 'image.d' => "#{relative} /nix/include/notlibgccjit.h" })
+        verify(
+          own.merge(
+            'comp.d' => "#{own['comp.d']} /nix/include/foo.h",
+            'image.d' => "#{relative} /nix/include/notlibgccjit.h"
+          )
+        )
       end.not_to raise_error
     end
 
     it 'rejects a header of ours from another directory' do
       expect do
-        verify({ 'comp.d' => own, 'a.d' => '/opt/include/sub/other.h:' })
+        verify(own.merge('a.d' => '/opt/include/sub/other.h:'))
       end.to raise_error(Error, %r{/a\.d has /opt/include/sub/other\.h, which})
     end
 
-    it 'rejects native-comp without our libgccjit.h' do
-      [{ 'comp.d' => '' }, { 'emacs.d' => own }].each do |files|
-        expect { verify(files) }
-          .to raise_error(Error, /comp\.d does not have #{own}/)
-        expect { verify(files, native_comp: false) }.not_to raise_error
+    [
+      ['decompress.d', true], ['decompress.d', false],
+      ['bignum.d', true], ['bignum.d', false], ['comp.d', true]
+    ].each do |name, native_comp|
+      it "rejects #{name} without our header with " \
+         "native_comp: #{native_comp}" do
+        others = own.reject { |file, _header| file == name }
+
+        # Without the entry, with it in another file, and without the file.
+        [{ name => '' }, { 'emacs.d' => own[name] }, {}].each do |files|
+          expect { verify(others.merge(files), native_comp: native_comp) }
+            .to raise_error(Error, /#{name} does not have #{own[name]}, so/)
+        end
       end
+    end
+
+    it 'does not need libgccjit.h without native-comp' do
+      files = own.merge('comp.d' => '')
+      expect { verify(files, native_comp: false) }.not_to raise_error
     end
   end
 

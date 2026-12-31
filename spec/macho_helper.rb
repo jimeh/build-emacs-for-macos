@@ -16,6 +16,10 @@ module MachOHelper
       raise MachO::MagicError, 0
     end
 
+    def executable?
+      @data['type'] == 'execute'
+    end
+
     def dylib_id
       @data['id']
     end
@@ -29,6 +33,8 @@ module MachOHelper
     end
 
     def add_rpath(rpath)
+      raise MachO::RpathExistsError, rpath if rpaths.include?(rpath)
+
       @data['rpaths'] << rpath
     end
 
@@ -67,9 +73,11 @@ module MachOHelper
   end
 
   # Links are install names, or pairs with the required compatibility version.
-  def macho(id: nil, links: [], rpaths: [])
+  def macho(id: nil, links: [], rpaths: [], type: id ? 'dylib' : 'execute')
     links = links.map { |link| link.is_a?(Array) ? link : [link, '1.0.0'] }
-    JSON.generate('id' => id, 'links' => links, 'rpaths' => rpaths)
+    JSON.generate(
+      'type' => type, 'id' => id, 'links' => links, 'rpaths' => rpaths
+    )
   end
 
   def write_macho(path, mode: 0o755, **options)

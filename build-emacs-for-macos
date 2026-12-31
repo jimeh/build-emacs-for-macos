@@ -542,18 +542,24 @@ class Build
 
   # rubocop:disable Naming/MethodName,Naming/VariableName
 
-  # Emacs has the flags of all libraries before CFLAGS on the command line, but
-  # CPPFLAGS comes first. So only here our headers win over other copies.
-  def env_CPPFLAGS
-    env = ENV.fetch('CPPFLAGS', nil)&.split || []
+  # Our headers must win over other copies, so they are first in both CPPFLAGS
+  # and CFLAGS. The makefile of Emacs has CPPFLAGS first, then the flags of all
+  # libraries, and then CFLAGS. But its configure script compiles the checks
+  # with CFLAGS before CPPFLAGS.
+  def include_flag
+    "-I#{File.join(build_deps.prefix, 'include')}"
+  end
 
-    ["-I#{File.join(build_deps.prefix, 'include')}", *env].uniq
+  # Keep all words of the inherited CPPFLAGS, CFLAGS, and LDFLAGS. In flags such
+  # as "-framework A -framework B", the repeated word is not a duplicate.
+  def env_CPPFLAGS
+    [include_flag, *ENV.fetch('CPPFLAGS', nil)&.split]
   end
 
   def env_CFLAGS
     return @env_CFLAGS if @env_CFLAGS
 
-    env = ENV.fetch('CFLAGS', nil)&.split || []
+    env = [include_flag, *ENV.fetch('CFLAGS', nil)&.split]
 
     env << '-O2'
 
@@ -569,25 +575,16 @@ class Build
     end
 
     if use_nix? && ENV['NIX_CFLAGS_COMPILE']
-      env += ENV['NIX_CFLAGS_COMPILE'].split
+      # Group "-isystem <path>" flags together as a single flag. This allows us
+      # to de-duplicate the flags.
+      env += ENV['NIX_CFLAGS_COMPILE']
+             .split
+             .slice_when { |flag, _next| flag != '-isystem' }
+             .map { |flags| flags.join(' ') }
+             .uniq
     end
 
-    # Group "-isystem <path>" flags together as a single flag. This allows us to
-    # de-duplicate CFLAGS from NIX_CFLAGS_COMPILE.
-    new_env = []
-    isystem_flag = false
-    env.each do |flag|
-      if flag.strip == '-isystem'
-        isystem_flag = true
-      elsif isystem_flag
-        new_env << "-isystem #{flag}"
-        isystem_flag = false
-      else
-        new_env << flag
-      end
-    end
-
-    @env_CFLAGS = new_env.compact.reject(&:empty?).uniq
+    @env_CFLAGS = env
   end
 
   def env_LDFLAGS
@@ -603,9 +600,9 @@ class Build
     # Ensure library re-linking and code signing will work after building.
     env << '-Wl,-headerpad_max_install_names'
 
-    env += ENV['NIX_LDFLAGS'].split if use_nix? && ENV['NIX_LDFLAGS']
+    env += ENV['NIX_LDFLAGS'].split.uniq if use_nix? && ENV['NIX_LDFLAGS']
 
-    @env_LDFLAGS = env.compact.reject(&:empty?).uniq
+    @env_LDFLAGS = env
   end
 
   def env_LIBRARY_PATH
@@ -822,7 +819,7 @@ class Build
 
   # Fails if the compiler found a header of our packages somewhere else. The
   # dependency files omit system headers, such as those that Nix adds with
-  # -isystem, so with native-comp ours must also be listed.
+  # -isystem, so ours must also be listed for the files that need them.
   def verify_headers(source)
     include_dir = File.join(build_deps.prefix, 'include')
     names = Dir[File.join(include_dir, '**', '*.h')].map do |header|
@@ -839,13 +836,16 @@ class Build
       fatal "#{file} has #{foreign}, which is not from #{include_dir}"
     end
 
-    return unless options[:native_comp]
+    required = { 'decompress.d' => 'zlib.h', 'bignum.d' => 'gmp.h' }
+    required['comp.d'] = 'libgccjit.h' if options[:native_comp]
 
-    file = File.join(deps_dir, 'comp.d')
-    header = File.join(include_dir, 'libgccjit.h')
-    return if File.exist?(file) && header_paths(file).include?(header)
+    required.each do |name, header|
+      file = File.join(deps_dir, name)
+      own = File.join(include_dir, header)
+      next if File.exist?(file) && header_paths(file).include?(own)
 
-    fatal "#{file} does not have #{header}, so another libgccjit.h was used"
+      fatal "#{file} does not have #{own}, so another #{header} was used"
+    end
   end
 
   # Returns the absolute paths in a dependency file of the compiler.
@@ -1490,10 +1490,6 @@ class AbstractEmbedder
     @invocation_dir ||= File.join(app, 'Contents', 'MacOS')
   end
 
-  def bin
-    @bin ||= File.join(invocation_dir, 'Emacs')
-  end
-
   def bin_dir
     @bin_dir ||= File.join(invocation_dir, 'bin')
   end
@@ -1698,10 +1694,7 @@ class LibEmbedder < AbstractEmbedder
   def embed
     info 'Bundling shared libraries into Emacs.app...'
 
-    binary = "#{bin}-bin" if File.exist?("#{bin}-bin")
-    binary ||= bin
-
-    files = [binary]
+    files = programs.dup
     if relink_eln_files && eln_files.any?
       info "Bundling shared libraries for #{eln_files.size} *.eln files " \
            'within Emacs.app'
@@ -1713,13 +1706,7 @@ class LibEmbedder < AbstractEmbedder
 
     copy_libraries
     files.each { |file| relink(file) }
-    remove_build_rpaths
-    set_rpath(
-      binary,
-      File.join(
-        '@executable_path', relative_path(File.dirname(binary), lib_dir)
-      )
-    )
+    programs.each { |file| replace_rpaths(file) }
     embed_package_files
   end
 
@@ -1729,20 +1716,37 @@ class LibEmbedder < AbstractEmbedder
     @eln_files ||= Dir[File.join(app, 'Contents', '**', '*.eln')]
   end
 
-  def set_rpath(macho_file, rpath)
-    return if rpath.nil? || rpath == ''
-
-    mf = MachO.open(macho_file)
-
-    return if mf.rpaths.include?(rpath)
-
-    debug "Setting rpath for '#{relative_app_path(macho_file)}' to: #{rpath}"
-    mf.add_rpath(rpath)
-    while_writable(macho_file) { mf.write! }
+  # All programs in the application, such as Emacs and emacsclient.
+  def programs
+    @programs ||= Dir.glob(
+      File.join(invocation_dir, '**', '*'), File::FNM_DOTMATCH
+    ).select { |file| program?(file) }
   end
 
-  def resolve_dylib_path(path, loader_path: nil, rpaths: nil)
-    abs = path.gsub('@executable_path', invocation_dir)
+  def program?(file)
+    File.file?(file) && !File.symlink?(file) && MachO.open(file).executable?
+  rescue MachO::NotAMachOError
+    false
+  end
+
+  # Lets a program find libraries only in the application. Rpaths of the build
+  # can lead to other copies.
+  def replace_rpaths(program)
+    rpath = File.join(
+      '@executable_path', relative_path(File.dirname(program), lib_dir)
+    )
+
+    debug "Setting rpath for '#{relative_app_path(program)}' to: #{rpath}"
+    mf = MachO.open(program)
+    mf.rpaths.uniq.each { |old| mf.delete_rpath(old, uniq: true) }
+    mf.add_rpath(rpath)
+    while_writable(program) { mf.write! }
+  end
+
+  def resolve_dylib_path(
+    path, executable_path: invocation_dir, loader_path: nil, rpaths: nil
+  )
+    abs = path.gsub('@executable_path', executable_path)
     abs = abs.gsub('@loader_path', loader_path) if loader_path
 
     if abs.include?('@rpath')
@@ -1765,14 +1769,16 @@ class LibEmbedder < AbstractEmbedder
 
     loader_path = File.dirname(macho_file)
     mf = MachO.open(macho_file)
+    dirs = { loader_path: loader_path }
+    dirs[:executable_path] = loader_path if mf.executable?
     rpaths = mf.rpaths.map do |r|
-      resolve_dylib_path(r, loader_path: loader_path, rpaths: [loader_path])
+      resolve_dylib_path(r, **dirs, rpaths: [loader_path])
     end
 
     mf.dylib_load_commands.each do |command|
       linked = command.name.to_s
       resolved = resolve_dylib_path(
-        linked, loader_path: loader_path, rpaths: rpaths + [loader_path]
+        linked, **dirs, rpaths: rpaths + [loader_path]
       )
       next unless embed?(resolved, macho_file)
 
@@ -1883,26 +1889,6 @@ class LibEmbedder < AbstractEmbedder
       mf.change_install_name(old, new)
     end
     while_writable(file) { mf.write! }
-  end
-
-  # All programs in the application were linked with the rpath of the build.
-  def remove_build_rpaths
-    rpath = File.join(build_deps.prefix, 'lib')
-
-    Dir[File.join(invocation_dir, '**', '*')].each do |file|
-      next unless File.file?(file) && File.executable?(file)
-
-      begin
-        mf = MachO.open(file)
-      rescue MachO::NotAMachOError
-        next
-      end
-      next unless mf.rpaths.include?(rpath)
-
-      debug "Removing build rpath from: '#{relative_app_path(file)}'"
-      mf.delete_rpath(rpath, uniq: true)
-      while_writable(file) { mf.write! }
-    end
   end
 
   # Embeds what else our packages need or require, if a library of them is used.

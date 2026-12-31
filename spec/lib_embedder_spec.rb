@@ -56,9 +56,16 @@ RSpec.describe LibEmbedder do
     write_macho(file, mode: 0o444, id: File.join(store, id), links: links)
   end
 
-  def embed(links, extra_libs: [])
-    write_macho(emacs, links: links, rpaths: [build_rpath, build_rpath])
-    described_class.new(app, deps, store, extra_libs).embed
+  def embed(links, extra_libs: [], rpaths: [build_rpath, build_rpath],
+            **options)
+    write_macho(emacs, links: links, rpaths: rpaths)
+    described_class.new(app, deps, store, extra_libs, **options).embed
+  end
+
+  def write_helper(name, **options)
+    write_macho(
+      File.join(app, 'Contents/MacOS', name), mode: 0o555, **options
+    )
   end
 
   def embedded
@@ -175,19 +182,61 @@ RSpec.describe LibEmbedder do
     )
   end
 
-  it 'removes the build rpath from every program' do
-    client = write_macho(
-      File.join(app, 'Contents/MacOS/bin/emacsclient'),
-      mode: 0o555, rpaths: [build_rpath, '/other', build_rpath]
+  it 'removes other rpaths from Emacs' do
+    own = '@executable_path/../Frameworks'
+    rpaths = [build_rpath, '/other', own, '/other']
+    embed(['@rpath/libz.1.dylib'], rpaths: rpaths)
+
+    expect(MachO.open(emacs).rpaths).to eq([own])
+  end
+
+  it 'embeds the libraries of every program' do
+    png = nix_library('png/lib/libpng16.dylib')
+    client = write_helper(
+      'bin/emacsclient', links: ['@rpath/libgmp.10.dylib'],
+                         rpaths: [build_rpath, '/other', build_rpath]
+    )
+    hexl = write_helper(
+      'libexec/emacs/hexl', links: [png, '/usr/lib/libSystem.B.dylib']
+    )
+    # This rpath is relative to the directory of the program.
+    etags = write_helper(
+      'bin/etags',
+      links: ['@rpath/libpng16.dylib'],
+      rpaths: ["@executable_path/#{'../' * 4}nix/store/png/lib"]
     )
     script = File.join(app, 'Contents/MacOS/bin/emacs')
     File.write(script, '#!/bin/sh')
-    File.chmod(0o755, script)
 
     embed([])
 
-    expect(MachO.open(client).rpaths).to eq(['/other'])
-    expect(File.stat(client).mode & 0o777).to eq(0o555)
+    expect(embedded).to eq(%w[libgmp.10.dylib libpng16.dylib])
+    {
+      client => ['@executable_path/../../Frameworks', '@rpath/libgmp.10.dylib'],
+      hexl => ['@executable_path/../../../Frameworks',
+               '@rpath/libpng16.dylib', '/usr/lib/libSystem.B.dylib'],
+      etags => ['@executable_path/../../Frameworks', '@rpath/libpng16.dylib']
+    }.each do |program, (rpath, *links)|
+      expect(MachO.open(program).rpaths).to eq([rpath])
+      expect(MachO.open(program).linked_dylibs).to eq(links)
+      expect(File.stat(program).mode & 0o777).to eq(0o555)
+    end
+    expect(File.read(script)).to eq('#!/bin/sh')
+  end
+
+  it 'relinks *.eln files only on request, and keeps their rpaths' do
+    eln = write_macho(
+      File.join(app, 'Contents/MacOS/lib/emacs/a.eln'),
+      mode: 0o644, type: 'dylib', links: ['@rpath/libgmp.10.dylib'],
+      rpaths: [build_rpath]
+    )
+
+    embed([], relink_eln_files: false)
+    expect(embedded).to be_empty
+
+    embed([], relink_eln_files: true)
+    expect(embedded).to eq(['libgmp.10.dylib'])
+    expect(MachO.open(eln).rpaths).to eq([build_rpath])
   end
 
   it 'adds the other files of the packages that are used' do
