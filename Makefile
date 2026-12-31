@@ -153,11 +153,7 @@ update-build-deps:
 flake-package-versions:
 	nix develop --command bash -c \
 		'nix derivation show \
-			$$({ \
-				echo $$PATH | tr ":" "\n" | grep "/nix/store"; \
-				echo $$NIX_TREE_SITTER_025_ROOT; \
-				echo $$NIX_TREE_SITTER_027_ROOT; \
-			} | sort -u) \
+			$$(echo $$PATH | tr ":" "\n" | grep "/nix/store" | sort -u) \
 			| jq -r ".derivations[].name" | sort -u'
 
 flake.pkgs: flake.nix flake.lock Makefile

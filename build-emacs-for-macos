@@ -21,6 +21,7 @@ require 'yaml'
 require 'macho'
 
 require_relative 'lib/build_deps'
+require_relative 'lib/macho_imports'
 require_relative 'lib/privacy_usage_descriptions'
 
 class Error < StandardError
@@ -201,6 +202,24 @@ class Build
 
   DEFAULT_GITHUB_REPO = 'emacs-mirror/emacs'
 
+  # What Emacs uses from our packages: a source file in src without its
+  # extension, a header that it includes, and the library for this header.
+  REQUIRED_LIBRARIES = [
+    %w[bignum gmp.h libgmp],
+    %w[comp libgccjit.h libgccjit],
+    %w[decompress zlib.h libz],
+    %w[image gif_lib.h libgif],
+    %w[image jpeglib.h libjpeg],
+    %w[image png.h libpng16],
+    %w[image tiffio.h libtiff],
+    %w[image webp/decode.h libwebp],
+    %w[image webp/demux.h libwebpdemux],
+    %w[lcms lcms2.h liblcms2],
+    %w[sqlite sqlite3.h libsqlite3],
+    %w[treesit tree_sitter/api.h libtree-sitter],
+    %w[xml libxml/tree.h libxml2]
+  ].freeze
+
   attr_reader :root_dir
   attr_reader :source_dir
   attr_reader :ref
@@ -219,22 +238,25 @@ class Build
       fatal 'Failed to get commit info from GitHub.'
     end
 
-    install_build_deps
-
     tarball = download_tarball(meta[:sha])
     @source_dir, extracted = extract_tarball(tarball)
+    # The version of the source selects the packages. Stop before the source is
+    # changed if the lockfile does not have them.
+    build_deps
     if extracted
       prepare_source(@source_dir, build_patches)
     else
       verify_source_stamp(@source_dir)
     end
+    # The source is complete now, so it can be used again if this fails.
+    install_build_deps
 
     autogen
     detect_native_comp if options[:native_comp].nil?
 
     app = compile_source(@source_dir)
     verify_headers(@source_dir)
-    verify_links(app)
+    verify_links(app, @source_dir)
     build_dir, app = create_build_dir(app)
 
     handle_native_lisp(app)
@@ -351,21 +373,21 @@ class Build
     @brew_dir ||= `brew --prefix`.chomp
   end
 
-  def brew_prefix(formula)
-    stdout, _stderr, status = Open3.capture3(
-      'brew', '--prefix', '--installed', formula
-    )
-    fatal "Homebrew formula is not installed: #{formula}" unless status.success?
-
-    stdout.strip
-  end
-
   def build_deps
     @build_deps ||= BuildDeps.new(
       root_dir,
       platform: "macos-#{host_arch}",
-      deployment_target: "#{OS.sdk_version.major}.#{OS.sdk_version.minor || 0}"
+      deployment_target: "#{OS.sdk_version.major}.#{OS.sdk_version.minor || 0}",
+      series: { 'tree-sitter' => tree_sitter_series }
     ) { |*args| run_cmd(*args) }
+  rescue BuildDeps::Error => e
+    fatal e.message
+  end
+
+  # Emacs 29 and 30 do not work with newer versions. Every build has one of the
+  # two, also if it does not use Tree-sitter.
+  def tree_sitter_series
+    effective_version >= 31 ? '0.27' : '0.25'
   end
 
   def install_build_deps
@@ -649,18 +671,15 @@ class Build
   def env_PKG_CONFIG_PATH
     env = ENV.fetch('PKG_CONFIG_PATH', nil)&.split(File::PATH_SEPARATOR) || []
     build_deps_path = File.join(build_deps.prefix, 'lib/pkgconfig')
-    tree_sitter_path = tree_sitter_pkg_config_path if options[:tree_sitter]
 
-    return [build_deps_path, tree_sitter_path, *env].compact.uniq if use_nix?
+    return [build_deps_path, *env].uniq if use_nix?
 
     @env_PKG_CONFIG_PATH = (
       [
         build_deps_path,
-        tree_sitter_path,
         File.join(brew_dir, 'lib/pkgconfig'),
         File.join(brew_dir, 'share/pkgconfig'),
         File.join(brew_dir, 'opt/expat/lib/pkgconfig'),
-        File.join(brew_dir, 'opt/libxml2/lib/pkgconfig'),
         File.join(brew_dir, 'opt/ncurses/lib/pkgconfig'),
         File.join(
           brew_dir,
@@ -669,23 +688,6 @@ class Build
         )
       ] + env
     ).compact.reject(&:empty?).uniq
-  end
-
-  def tree_sitter_pkg_config_path
-    if use_nix?
-      suffix = effective_version >= 31 ? '027' : '025'
-      variable = "NIX_TREE_SITTER_#{suffix}_ROOT"
-      root = ENV.fetch(variable, nil)
-      if root.nil? || root.empty?
-        fatal "#{variable} is required for Emacs #{effective_version} " \
-              'Tree-sitter builds'
-      end
-
-      return File.join(root, 'lib/pkgconfig')
-    end
-
-    formula = effective_version >= 31 ? 'tree-sitter' : 'tree-sitter@0.25'
-    File.join(brew_prefix(formula), 'lib/pkgconfig')
   end
 
   def env_PATH
@@ -740,8 +742,9 @@ class Build
       'ac_cv_path_HAVE_MACPORTS='
     ]
     flags << '--with-xwidgets' if options[:xwidgets] && supports_xwidgets?
-    if options[:tree_sitter] && supports_tree_sitter?
-      flags << '--with-tree-sitter'
+    if supports_tree_sitter?
+      # Our package is always there, and configure would use it by default.
+      flags << "--with#{'out' unless options[:tree_sitter]}-tree-sitter"
     end
     if options[:native_comp]
       flags << native_comp_configure_flag
@@ -817,9 +820,25 @@ class Build
     emacs_app
   end
 
-  # Fails if the compiler found a header of our packages somewhere else. The
-  # dependency files omit system headers, such as those that Nix adds with
-  # -isystem, so ours must also be listed for the files that need them.
+  # Returns the rows of REQUIRED_LIBRARIES that apply to the source and to the
+  # options. Older versions of Emacs do not have all features.
+  def required_libraries(source)
+    REQUIRED_LIBRARIES.select do |unit, header, _library|
+      next if unit == 'comp' && !options[:native_comp]
+      if unit == 'treesit' && !(options[:tree_sitter] && supports_tree_sitter?)
+        next
+      end
+
+      Dir[File.join(source, 'src', "#{unit}.[ch]")].any? do |file|
+        File.binread(file).match?(/^\s*#\s*include\s*[<"]#{header}[>"]/)
+      end
+    end
+  end
+
+  # Fails if the compiler found a header of our packages somewhere else, or if a
+  # feature that needs one is missing. The configure script drops most features
+  # silently. The dependency files omit system headers, such as those that Nix
+  # adds with -isystem, so ours must be listed for the files that need them.
   def verify_headers(source)
     include_dir = File.join(build_deps.prefix, 'include')
     names = Dir[File.join(include_dir, '**', '*.h')].map do |header|
@@ -836,15 +855,15 @@ class Build
       fatal "#{file} has #{foreign}, which is not from #{include_dir}"
     end
 
-    required = { 'decompress.d' => 'zlib.h', 'bignum.d' => 'gmp.h' }
-    required['comp.d'] = 'libgccjit.h' if options[:native_comp]
+    required_libraries(source).each do |unit, header, _library|
+      file = File.join(deps_dir, "#{unit}.d")
+      headers = File.exist?(file) ? header_paths(file) : []
+      next if headers.any? do |path|
+        path.start_with?("#{include_dir}/") && path.end_with?("/#{header}")
+      end
 
-    required.each do |name, header|
-      file = File.join(deps_dir, name)
-      own = File.join(include_dir, header)
-      next if File.exist?(file) && header_paths(file).include?(own)
-
-      fatal "#{file} does not have #{own}, so another #{header} was used"
+      fatal "#{file} does not have #{header} from #{include_dir}, so the " \
+            'feature is missing, or another copy was used'
     end
   end
 
@@ -856,17 +875,42 @@ class Build
         .map { |header| File.expand_path(header) }
   end
 
-  # Fails if Emacs is linked to another copy of a library of our packages.
-  def verify_links(app)
+  # Fails if Emacs is linked to another copy of a library of our packages, or if
+  # it is not linked to one that it needs.
+  def verify_links(app, source)
     binary = Dir[File.join(app, 'Contents', 'MacOS', 'Emacs{-bin,}')].first
-    install_names = build_deps.libraries.map { |lib| lib[:install_name] }
+    links = MachO.open(binary).linked_dylibs
+    own = build_deps.libraries.map do |library|
+      [library_name(library[:install_name]), library]
+    end.to_h
 
-    (MachO.open(binary).linked_dylibs - install_names).each do |linked|
+    (links - own.values.map { |lib| lib[:install_name] }).each do |linked|
       # Libraries of macOS do not exist as files.
       id = File.exist?(linked) ? MachO.open(linked).dylib_id : linked
-      own = build_deps.library_path(id)
-      fatal "#{binary} is linked to #{linked} instead of #{own}" if own
+      library = own[library_name(id)]
+      next if library.nil?
+
+      fatal "#{binary} is linked to #{linked} instead of #{library[:path]}"
     end
+
+    required_libraries(source).each do |unit, _header, name|
+      library = own.fetch(name)
+      next if links.include?(library[:install_name])
+
+      fatal "#{binary} is not linked to #{library[:path]}, but #{unit}.c " \
+            'needs it'
+    end
+
+    return if options[:rsvg] == false ||
+              links.any? { |linked| library_name(linked) == 'librsvg-2' }
+
+    fatal "#{binary} is not linked to librsvg, so SVG support is missing"
+  end
+
+  # The name of a library without its ABI number, which can differ in another
+  # copy.
+  def library_name(file)
+    File.basename(file)[/\A[^.]+/]
   end
 
   def create_build_dir(app)
@@ -1775,7 +1819,8 @@ class LibEmbedder < AbstractEmbedder
       resolve_dylib_path(r, **dirs, rpaths: [loader_path])
     end
 
-    mf.dylib_load_commands.each do |command|
+    replaced = {}
+    mf.dylib_load_commands.each.with_index(1) do |command, ordinal|
       linked = command.name.to_s
       resolved = resolve_dylib_path(
         linked, **dirs, rpaths: rpaths + [loader_path]
@@ -1785,8 +1830,10 @@ class LibEmbedder < AbstractEmbedder
       source = prefer_own(resolved)
       debug "-- Resolved '#{linked}' to: #{source}"
       verify_compatibility(source, command, macho_file)
+      replaced[ordinal] = [linked, source] if source != resolved
       @relinks[macho_file][linked] = "@rpath/#{add_library(source)}"
     end
+    verify_symbols(mf, replaced, macho_file) if replaced.any?
   end
 
   def embed?(library, consumer)
@@ -1818,7 +1865,7 @@ class LibEmbedder < AbstractEmbedder
   end
 
   def verify_compatibility(source, command, consumer)
-    own = build_deps.libraries.find { |lib| lib[:path] == source }
+    own = own_library(source)
     return if own.nil?
 
     number = command.compatibility_version
@@ -1828,6 +1875,25 @@ class LibEmbedder < AbstractEmbedder
 
     fatal "#{consumer} needs the compatibility version #{wanted} of " \
           "#{command.name}, but #{source} has #{version}"
+  end
+
+  # Fails if a file needs symbols that our copies of its libraries do not have.
+  # Replaced has the old install name and the path of our copy, by the ordinal
+  # of the library in the file.
+  def verify_symbols(macho, replaced, consumer)
+    imports = MachOImports.read(macho)
+
+    replaced.each do |ordinal, (linked, source)|
+      missing = imports.fetch(ordinal, []) - own_library(source)[:symbols]
+      next if missing.empty?
+
+      fatal "#{consumer} needs symbols of #{linked} that #{source} does not " \
+            "have: #{missing.join(', ')}"
+    end
+  end
+
+  def own_library(source)
+    build_deps.libraries.find { |lib| lib[:path] == source }
   end
 
   # Returns the file name of the library in the application.

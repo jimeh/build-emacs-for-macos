@@ -5,7 +5,8 @@
 #
 # Updates build-deps.lock.json to the given releases of jimeh/emacs-build-deps,
 # such as zlib-1.4-r1, and adds packages that it does not have yet. Without
-# tags, updates every package in it to the newest release.
+# tags, updates every package in it to the newest release. A package that is
+# locked in several series, such as tree-sitter, stays within each series.
 
 require_relative '../lib/build_deps_updater'
 

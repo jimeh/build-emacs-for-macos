@@ -27,15 +27,9 @@ RSpec.describe 'Emacs patch selection' do
         allow(build).to receive(:github_api_get) do
           raise 'GitHub API should not be used when source is available'
         end
-        allow(ENV).to receive(:fetch).and_call_original
-        allow(ENV).to receive(:fetch)
-          .with('NIX_TREE_SITTER_025_ROOT', nil)
-          .and_return('/nix/tree-sitter-0.25')
 
         expect(build.send(:effective_version)).to eq(29)
-        expect(build.send(:tree_sitter_pkg_config_path)).to eq(
-          '/nix/tree-sitter-0.25/lib/pkgconfig'
-        )
+        expect(build.send(:tree_sitter_series)).to eq('0.25')
         patches = patch_basenames(build)
         expect(patches).not_to include('fix-macos-tahoe-scrolling.patch')
         expect(patches).not_to include('fix-ns-scroll-crash.patch')
@@ -63,15 +57,9 @@ RSpec.describe 'Emacs patch selection' do
             '/repos/emacs-mirror/emacs/contents/configure.ac?ref=test-sha'
           )
           .and_return({ content: configure_ac }.to_json)
-        allow(ENV).to receive(:fetch).and_call_original
-        allow(ENV).to receive(:fetch)
-          .with('NIX_TREE_SITTER_027_ROOT', nil)
-          .and_return('/nix/tree-sitter-0.27')
 
         expect(build.send(:effective_version)).to eq(31)
-        expect(build.send(:tree_sitter_pkg_config_path)).to eq(
-          '/nix/tree-sitter-0.27/lib/pkgconfig'
-        )
+        expect(build.send(:tree_sitter_series)).to eq('0.27')
         patches = patch_basenames(build)
         expect(patches).not_to include('fix-macos-tahoe-scrolling.patch')
         expect(patches).to include('fix-ns-scroll-crash.patch')

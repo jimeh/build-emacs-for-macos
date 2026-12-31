@@ -140,93 +140,6 @@ RSpec.describe 'Build environment' do
     end
   end
 
-  it 'uses Tree-sitter 0.25 pkg-config metadata for Nix Emacs 30 builds' do
-    ENV['PKG_CONFIG_PATH'] = '/existing/pkgconfig'
-    ENV['NIX_TREE_SITTER_025_ROOT'] = '/nix/tree-sitter-0.25'
-    ENV['NIX_TREE_SITTER_027_ROOT'] = '/nix/tree-sitter-0.27'
-
-    with_build_environment(use_nix: true, ref: 'emacs-30.2') do |build, *, **|
-      expected = [
-        File.join(deps.prefix, 'lib/pkgconfig'),
-        '/nix/tree-sitter-0.25/lib/pkgconfig',
-        '/existing/pkgconfig'
-      ]
-      expect(build.send(:env_PKG_CONFIG_PATH)).to eq(expected)
-    end
-  end
-
-  it 'uses Tree-sitter 0.27 pkg-config metadata for Nix Emacs 31+ builds' do
-    ENV['PKG_CONFIG_PATH'] = '/existing/pkgconfig'
-    ENV['NIX_TREE_SITTER_025_ROOT'] = '/nix/tree-sitter-0.25'
-    ENV['NIX_TREE_SITTER_027_ROOT'] = '/nix/tree-sitter-0.27'
-
-    with_build_environment(use_nix: true, ref: 'emacs-32') do |build, *, **|
-      expected = [
-        File.join(deps.prefix, 'lib/pkgconfig'),
-        '/nix/tree-sitter-0.27/lib/pkgconfig',
-        '/existing/pkgconfig'
-      ]
-      expect(build.send(:env_PKG_CONFIG_PATH)).to eq(expected)
-    end
-  end
-
-  it 'reports a missing selected Nix Tree-sitter root' do
-    ENV.delete('NIX_TREE_SITTER_025_ROOT')
-    ENV['NIX_TREE_SITTER_027_ROOT'] = '/nix/tree-sitter-0.27'
-
-    with_build_environment(use_nix: true, ref: 'emacs-30.2') do |build, *, **|
-      expect { build.send(:env_PKG_CONFIG_PATH) }.to raise_error(
-        Error,
-        'NIX_TREE_SITTER_025_ROOT is required for Emacs 30 Tree-sitter builds'
-      )
-    end
-  end
-
-  it 'selects versioned Homebrew Tree-sitter pkg-config metadata ' \
-     'by Emacs major' do
-    status = instance_double(Process::Status, success?: true)
-    allow(Open3).to receive(:capture3) do |*args|
-      formula = args.last
-      ["/homebrew/opt/#{formula}\n", '', status]
-    end
-    allow(OS).to receive(:version).and_return(
-      instance_double(OSVersion, to_s: '14')
-    )
-
-    with_build_environment(use_nix: false, ref: 'emacs-30.2') do |build, *, **|
-      expect(build.send(:env_PKG_CONFIG_PATH)[1]).to eq(
-        '/homebrew/opt/tree-sitter@0.25/lib/pkgconfig'
-      )
-    end
-
-    with_build_environment(use_nix: false, ref: 'emacs-31') do |build, *, **|
-      expect(build.send(:env_PKG_CONFIG_PATH)[1]).to eq(
-        '/homebrew/opt/tree-sitter/lib/pkgconfig'
-      )
-    end
-
-    expect(Open3).to have_received(:capture3).with(
-      'brew', '--prefix', '--installed', 'tree-sitter@0.25'
-    )
-    expect(Open3).to have_received(:capture3).with(
-      'brew', '--prefix', '--installed', 'tree-sitter'
-    )
-  end
-
-  it 'reports a missing selected Homebrew Tree-sitter formula' do
-    status = instance_double(Process::Status, success?: false)
-    allow(Open3).to receive(:capture3).and_return(
-      ['', 'Error: formula is not installed', status]
-    )
-
-    with_build_environment(use_nix: false, ref: 'emacs-30.2') do |build, *, **|
-      expect { build.send(:tree_sitter_pkg_config_path) }.to raise_error(
-        Error,
-        'Homebrew formula is not installed: tree-sitter@0.25'
-      )
-    end
-  end
-
   describe 'configure flags' do
     let(:help) do
       "  --with-native-compilation[=TYPE]\n  --with-tree-sitter   text\n"
@@ -245,6 +158,13 @@ RSpec.describe 'Build environment' do
         'ac_cv_prog_BREW=', 'ac_cv_path_HAVE_MACPORTS=',
         '--with-native-compilation=yes', '--with-tree-sitter'
       )
+    end
+
+    it 'turns Tree-sitter off explicitly if the source supports it' do
+      flags = configure_flags(help, tree_sitter: false)
+      expect(flags).to include('--without-tree-sitter')
+      expect(flags).not_to include('--with-tree-sitter')
+      expect(configure_flags('').join(' ')).not_to include('tree-sitter')
     end
 
     it 'turns native-comp off explicitly if the source supports it' do
@@ -299,92 +219,278 @@ RSpec.describe 'Build environment' do
     end
   end
 
-  describe 'header check' do
-    let(:own) do
-      { 'decompress.d' => 'zlib.h', 'bignum.d' => 'gmp.h',
-        'comp.d' => 'libgccjit.h' }
-        .transform_values { |header| "#{deps.prefix}/include/#{header}" }
+  describe 'build order' do
+    let(:name) { 'emacs-mirror-emacs-0123456' }
+
+    before do
+      Output.log_level = :error
+      stub_const('BuildDeps::LOCKFILE', lockfile)
+      allow(OS).to receive(:sdk_version).and_return(
+        instance_double(SDKVersion, major: 12, minor: 0)
+      )
+    end
+    after { Output.log_level = :info }
+
+    def lock_series(*versions)
+      lock(*versions.map { |version| publish('tree-sitter', version) })
     end
 
-    def verify(files, native_comp: true)
-      with_build_environment(use_nix: true) do |build, root_dir, *|
-        FileUtils.mkdir_p(File.join(root_dir, 'src', 'deps'))
-        files.each do |name, headers|
-          File.write(File.join(root_dir, 'src', 'deps', name),
-                     "x.o: x.c lisp.h \\\n #{headers}\n")
+    # Puts a tarball of the source where a finished download would be.
+    def write_tarball(root_dir, version)
+      content = File.join(tmp_dir, 'source')
+      { 'src/emacs.c' => '', 'lisp/loadup.el' => '(load "startup")',
+        'configure.ac' => "AC_INIT([GNU Emacs], [#{version}], [], [])\n" }
+        .each do |file, text|
+          target = File.join(content, name, file)
+          FileUtils.mkdir_p(File.dirname(target))
+          File.write(target, text)
         end
-        build.options[:native_comp] = native_comp
+      FileUtils.mkdir_p(File.join(root_dir, 'tarballs'))
+      system('tar', '-czf', File.join(root_dir, 'tarballs', "#{name}.tgz"),
+             '-C', content, name)
+    end
+
+    def new_build(root_dir)
+      build = Build.new(root_dir, 'master', patches: [])
+      build.instance_variable_set(
+        :@meta, { sha: '0123456789', date: Time.utc(2026, 12, 1) }
+      )
+      allow(build).to receive_messages(host_arch: 'arm64', build_patches: [])
+      allow(build).to receive(:run_cmd) { |*args| runner.call(*args) }
+      allow(build).to receive(:github_api_get).and_raise('API request')
+      allow(build).to receive(:autogen).and_raise('autogen')
+      build
+    end
+
+    { '30.2' => '0.25.10', '31.0.50' => '0.27.3' }.each do |version, series|
+      it "keeps a usable source tree of Emacs #{version} if the packages " \
+         'cannot be installed' do
+        lock_series('0.25.10', '0.27.3')
+        manifest = manifest_file("tree-sitter-#{series}-r1")
+        content = File.read(manifest)
+        File.delete(manifest)
+
+        Dir.mktmpdir('build-order-test') do |root_dir|
+          write_tarball(root_dir, version)
+          expect { new_build(root_dir).build }.to raise_error(
+            Error, %r{\AFailed to download .*/tree-sitter-#{series}-r1/}
+          )
+
+          File.write(manifest, content)
+          build = new_build(root_dir)
+          expect { build.build }.to raise_error('autogen')
+          expect(build).not_to have_received(:build_patches)
+        end
+      end
+    end
+
+    it 'does not change the source if the Tree-sitter series is missing' do
+      lock_series('0.25.10')
+
+      Dir.mktmpdir('build-order-test') do |root_dir|
+        write_tarball(root_dir, '31.1')
+        build = new_build(root_dir)
+
+        expect { build.build }.to raise_error(
+          Error, 'The lockfile does not have tree-sitter@0.27'
+        )
+        expect(build).not_to have_received(:build_patches)
+        expect(
+          File.read(File.join(root_dir, 'sources', name, 'lisp/loadup.el'))
+        ).to eq('(load "startup")')
+      end
+    end
+  end
+
+  describe 'checks of what Emacs uses' do
+    # The includes in the source of Emacs 31.
+    let(:includes) do
+      {
+        'bignum.h' => ['<gmp.h>'], 'comp.c' => ['<libgccjit.h>'],
+        'decompress.c' => ['<zlib.h>'],
+        'image.c' => ['<gif_lib.h>', '<jpeglib.h>', '<png.h>', '<tiffio.h>',
+                      '"webp/decode.h"', '"webp/demux.h"'],
+        'lcms.c' => ['<lcms2.h>'], 'sqlite.c' => ['<sqlite3.h>'],
+        'treesit.h' => ['<tree_sitter/api.h>'], 'xml.c' => ['<libxml/tree.h>']
+      }
+    end
+
+    let(:own_headers) do
+      {
+        'bignum' => %w[gmp.h], 'comp' => %w[libgccjit.h],
+        'decompress' => %w[zlib.h],
+        'image' => %w[gif_lib.h jpeglib.h libpng16/png.h tiffio.h
+                      webp/decode.h webp/demux.h],
+        'lcms' => %w[lcms2.h], 'sqlite' => %w[sqlite3.h],
+        'treesit' => %w[tree_sitter/api.h],
+        'xml' => %w[libxml2/libxml/tree.h]
+      }.transform_values do |headers|
+        headers.map { |header| "#{deps.prefix}/include/#{header}" }
+      end
+    end
+
+    let(:own_links) do
+      %w[libgmp.10 libgccjit.0 libz.1 libgif.7 libjpeg.62 libpng16.16 libtiff.6
+         libwebp.7 libwebpdemux.2 liblcms2.2 libsqlite3.0 libtree-sitter.0.27
+         libxml2.16].map { |name| "@rpath/#{name}.dylib" }
+    end
+
+    let(:rsvg) { '/usr/local/lib/librsvg-2.2.dylib' }
+
+    # One package with all libraries and headers.
+    let(:deps) do
+      headers = %w[
+        gmp.h libgccjit.h zlib.h gif_lib.h jpeglib.h png.h libpng16/png.h
+        tiffio.h webp/decode.h webp/demux.h lcms2.h sqlite3.h
+        tree_sitter/api.h libxml2/libxml/tree.h
+      ]
+      lock(
+        publish(
+          'all', '1.0',
+          libraries: own_links.map { |link| { file: File.basename(link) } },
+          files: headers.map { |header| ["include/#{header}", ''] }.to_h
+        )
+      )
+      build_deps.tap(&:install)
+    end
+
+    def with_source(options)
+      with_build_environment(use_nix: true) do |build, root_dir, *|
+        build.options.merge!(options)
+        build.instance_variable_set(
+          :@configure_help, "  --with-tree-sitter   text\n"
+        )
+        FileUtils.mkdir_p(File.join(root_dir, 'src/deps'))
+        includes.each do |file, headers|
+          lines = headers.map { |header| "# include #{header}\n" }
+          File.write(File.join(root_dir, 'src', file), lines.join)
+        end
+        yield build, root_dir
+      end
+    end
+
+    def verify_headers(files = own_headers, **options)
+      with_source(options) do |build, root_dir|
+        files.each do |unit, headers|
+          File.write(File.join(root_dir, 'src/deps', "#{unit}.d"),
+                     "x.o: x.c lisp.h \\\n #{headers.join(" \\\n ")}\n")
+        end
         build.send(:verify_headers, root_dir)
       end
     end
 
-    it 'accepts our headers and other headers' do
-      # pkg-config gives paths like the second one.
-      relative = "#{deps.prefix}/lib/pkgconfig/../../include/sub/other.h"
-      expect do
-        verify(
-          own.merge(
-            'comp.d' => "#{own['comp.d']} /nix/include/foo.h",
-            'image.d' => "#{relative} /nix/include/notlibgccjit.h"
-          )
-        )
-      end.not_to raise_error
+    def verify_links(links = [*own_links, rsvg], **options)
+      with_source(options) do |build, root_dir|
+        write_macho(File.join(root_dir, 'Contents/MacOS/Emacs'), links: links)
+        build.send(:verify_links, root_dir, root_dir)
+      end
+    end
+
+    it 'accepts our headers and libraries, and others' do
+      # pkg-config gives paths like this one.
+      own_headers['image'].push(
+        "#{deps.prefix}/lib/pkgconfig/../../include/png.h",
+        '/nix/include/notpng.h'
+      )
+      other = write_macho(File.join(tmp_dir, 'libz-ng.dylib'), id: '/libz-ng.1')
+
+      expect { verify_headers }.not_to raise_error
+      expect { verify_links([*own_links, rsvg, other]) }.not_to raise_error
+    end
+
+    it 'finds png.h in both directories, also through a relative path' do
+      %w[include lib/pkgconfig/../../include/libpng16].each do |dir|
+        own_headers['image'][2] = "#{deps.prefix}/#{dir}/png.h"
+        expect { verify_headers }.not_to raise_error
+      end
     end
 
     it 'rejects a header of ours from another directory' do
       expect do
-        verify(own.merge('a.d' => '/opt/include/sub/other.h:'))
-      end.to raise_error(Error, %r{/a\.d has /opt/include/sub/other\.h, which})
+        verify_headers(own_headers.merge('a' => ['/opt/webp/decode.h:']))
+      end.to raise_error(Error, %r{/a\.d has /opt/webp/decode\.h, which is not})
     end
 
-    [
-      ['decompress.d', true], ['decompress.d', false],
-      ['bignum.d', true], ['bignum.d', false], ['comp.d', true]
-    ].each do |name, native_comp|
-      it "rejects #{name} without our header with " \
-         "native_comp: #{native_comp}" do
-        others = own.reject { |file, _header| file == name }
+    it 'rejects each header that is not ours' do
+      own_headers.each do |unit, headers|
+        headers.each do |missing|
+          files = own_headers.merge(unit => headers - [missing])
+          name = File.basename(missing)
 
-        # Without the entry, with it in another file, and without the file.
-        [{ name => '' }, { 'emacs.d' => own[name] }, {}].each do |files|
-          expect { verify(others.merge(files), native_comp: native_comp) }
-            .to raise_error(Error, /#{name} does not have #{own[name]}, so/)
+          expect { verify_headers(files) }.to raise_error(
+            Error, %r{/#{unit}\.d does not have \S*#{name} from #{deps.prefix}/}
+          )
         end
       end
     end
 
-    it 'does not need libgccjit.h without native-comp' do
-      files = own.merge('comp.d' => '')
-      expect { verify(files, native_comp: false) }.not_to raise_error
-    end
-  end
+    it 'rejects our header in another file, and a missing file' do
+      zlib = own_headers.delete('decompress')
 
-  describe 'link check' do
-    def verify(*links)
-      with_build_environment(use_nix: true) do |build, root_dir, *|
-        write_macho(File.join(root_dir, 'Contents/MacOS/Emacs'), links: links)
-        build.send(:verify_links, root_dir)
+      [{ 'decompress' => [], 'emacs' => zlib }, {}].each do |files|
+        expect { verify_headers(own_headers.merge(files)) }
+          .to raise_error(Error, %r{/decompress\.d does not have zlib\.h from})
       end
     end
 
-    it 'accepts our libraries and other libraries' do
-      other = write_macho(File.join(tmp_dir, 'libxml2.dylib'), id: '/libxml2')
-
-      expect do
-        verify('@rpath/libgccjit.0.dylib', other, '/usr/lib/libz.1.dylib')
-      end.not_to raise_error
-    end
-
-    it 'rejects another copy of our library' do
-      nix = write_macho(File.join(tmp_dir, 'libgccjit.0.1.dylib'),
-                        id: '/nix/store/gcc/lib/libgccjit.0.dylib')
-
-      [nix, '/usr/lib/libgccjit.0.dylib'].each do |link|
-        expect { verify(link) }.to raise_error(
-          Error, %r{/Emacs is linked to #{link} instead of #{deps.prefix}/lib}
+    it 'rejects each library that is not linked' do
+      own_links.each do |missing|
+        expect { verify_links([*own_links, rsvg] - [missing]) }.to raise_error(
+          Error, %r{/Emacs is not linked to .*/#{File.basename(missing)}, but}
         )
       end
     end
+
+    it 'rejects another copy, also with another ABI number or file name' do
+      renamed = File.join(tmp_dir, 'libfoo.dylib')
+      write_macho(renamed, id: '/libpng16.dylib')
+      copies = {
+        '/usr/lib/libz.1.dylib' => 'libz.1',
+        '/usr/lib/libxml2.2.dylib' => 'libxml2.16',
+        '/opt/jpeg/lib/libjpeg.8.dylib' => 'libjpeg.62',
+        '/nix/gif/lib/libgif.7.2.0.dylib' => 'libgif.7',
+        '@rpath/libtree-sitter.0.25.dylib' => 'libtree-sitter.0.27',
+        renamed => 'libpng16.16'
+      }
+
+      copies.each do |copy, own|
+        expect { verify_links([*own_links, rsvg, copy]) }.to raise_error(
+          Error,
+          %r{/Emacs is linked to #{copy} instead of .*/lib/#{own}\.dylib\z}
+        )
+      end
+    end
+
+    it 'needs librsvg unless it is turned off' do
+      expect { verify_links(own_links) }
+        .to raise_error(Error, /not linked to librsvg, so SVG support/)
+      expect { verify_links(own_links, rsvg: false) }.not_to raise_error
+    end
+
+    it 'does not need what the source does not have' do
+      includes['image.c'].reject! { |header| header.include?('webp') }
+      includes.delete('sqlite.c')
+      own_headers['image'].reject! { |header| header.include?('webp') }
+      own_headers.delete('sqlite')
+      own_links.reject! { |link| link.match?(/webp|sqlite/) }
+
+      expect { verify_headers }.not_to raise_error
+      expect { verify_links }.not_to raise_error
+    end
+
+    { native_comp: %w[comp gccjit], tree_sitter: %w[treesit tree-sitter] }
+      .each do |option, (unit, library)|
+        it "does not need what #{option}: false turns off" do
+          # The compiler gets the file, but the header is not included.
+          own_headers[unit] = []
+          own_links.reject! { |link| link.include?(library) }
+
+          expect { verify_headers }.to raise_error(Error)
+          expect { verify_links }.to raise_error(Error)
+          expect { verify_headers(option => false) }.not_to raise_error
+          expect { verify_links(option => false) }.not_to raise_error
+        end
+      end
   end
 
   def with_build_environment(use_nix:, ref: 'emacs-30')

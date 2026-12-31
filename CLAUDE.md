@@ -12,8 +12,9 @@ macOS Emacs building system with Ruby and Go components:
 - **Go CLI tool** (`emacs-builder`): Packaging, signing, notarization, and
   release management
 - **Dual dependency management**: Nix (preferred) or Homebrew
-- **Own packages**: zlib, gmp, mpfr, mpc, and libgccjit always come from
-  `jimeh/emacs-build-deps`, pinned in `build-deps.lock.json`
+- **Own packages**: libgccjit, Tree-sitter, SQLite, and the image and data
+  libraries of Emacs always come from `jimeh/emacs-build-deps`, pinned in
+  `build-deps.lock.json`
 
 ## Common Commands
 
@@ -56,9 +57,10 @@ Ruby build script (~2200 lines), with small supporting classes in `lib/`, that:
   remains covered.
 - Resolve the Emacs major version from the extracted source tree's
   `configure.ac` for all builds. When no source tree is available, such as for
-  `--info`, fetch `configure.ac` through the GitHub API. Do not infer the source
-  version from the ref name. Patch and Tree-sitter selection must follow the
-  resolved source version.
+  `--info` and `--preview`, fetch `configure.ac` through the GitHub API. Do not
+  infer the source version from the ref name. Patch and Tree-sitter selection
+  must follow the resolved source version, so a build needs the extracted source
+  before it can select its packages.
 
 ### Build Dependencies (`lib/build_deps.rb`, `build-deps.lock.json`)
 
@@ -67,12 +69,25 @@ in `<work dir>/build-deps`. `BuildDepsUpdater` writes the lockfile. A build
 never looks up releases.
 
 - To add a package, lock it with `make update-build-deps TAGS="<tag>"`, and
-  remove it from `flake.nix` and `Brewfile`. Then run `make flake.pkgs`.
+  remove it from `flake.nix` and `Brewfile`. Then run `make flake.pkgs`. If
+  Emacs itself uses it, add it to `REQUIRED_LIBRARIES` in the build script.
+- `BuildDeps::SERIES` has the packages that are locked in several versions.
+  Their keys in the lockfile are like `tree-sitter@0.25`. A build uses exactly
+  one series, 0.25 below Emacs 31 and 0.27 from 31. The other one does not
+  affect its prefix. The updater never leaves a series.
 - Our include directory must be first in `CPPFLAGS`. Emacs puts the pkg-config
   flags of all libraries before `CFLAGS`.
-- Nix and Homebrew still bring their own zlib and GMP through other libraries.
-  `verify_headers` and `verify_links` stop the build if Emacs uses those, and
-  `LibEmbedder` replaces them with ours by install name.
+- Nix and Homebrew still bring their own copies of some packages through other
+  libraries. `verify_headers` and `verify_links` stop the build if Emacs uses
+  those, also with another ABI number. They also stop it if a feature in
+  `REQUIRED_LIBRARIES` or librsvg is missing, because configure drops most
+  features silently.
+- `LibEmbedder` replaces these copies with ours if the install name has the same
+  ABI number. It stops if ours has a lower compatibility version or lacks
+  symbols that the other library imports, which `lib/macho_imports.rb` reads. A
+  copy with another ABI number is another library, and both are embedded:
+  libxml2.2 for the librsvg of Nix, and libjpeg.8 for the gdk-pixbuf of
+  Homebrew.
 - The path of the prefix contains a digest of the locked files. A source tree
   has a stamp with this path, and cannot be reused for another set.
 - `BuildDeps.check_set` is a port of `src/set.ts` in `jimeh/emacs-build-deps`.
@@ -99,10 +114,8 @@ Uses `urfave/cli/v2` framework. Key packages in `pkg/`:
 - Excludes the packages in `build-deps.lock.json`
 - Sets `MACOSX_DEPLOYMENT_TARGET`, `DEVELOPER_DIR`, and `SDKROOT`, which
   libgccjit reads
-- Provides Tree-sitter 0.25 for Emacs 29/30 and a project-local Tree-sitter
-  0.27 C runtime for Emacs 31+. Keep the 0.27 runtime on the pinned Nixpkgs
-  25.05 Darwin stdenv: Nixpkgs 25.11 and later default to a macOS 14 deployment
-  target, which would break the bundle's macOS 12 compatibility.
+- Keep Nixpkgs at 25.05: Nixpkgs 25.11 and later default to a macOS 14
+  deployment target, which would break the bundle's macOS 12 compatibility.
 - Keep the full host Command Line Tools SDK out of the Nix build-time
   `LIBRARY_PATH`; expose only the sanitized system ncurses stub. Nix supplies
   the remaining libraries matched to its linker, while newer host SDK stubs

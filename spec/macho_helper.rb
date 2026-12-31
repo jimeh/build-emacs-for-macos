@@ -52,6 +52,10 @@ module MachOHelper
       end
     end
 
+    def imports
+      @data['imports'].transform_keys(&:to_i)
+    end
+
     def linked_dylibs
       @data['links'].map(&:first)
     end
@@ -69,14 +73,20 @@ module MachOHelper
   end
 
   def self.included(base)
-    base.before { allow(MachO).to receive(:open) { |path| FakeFile.new(path) } }
+    base.before do
+      allow(MachO).to receive(:open) { |path| FakeFile.new(path) }
+      allow(MachOImports).to receive(:read, &:imports)
+    end
   end
 
   # Links are install names, or pairs with the required compatibility version.
-  def macho(id: nil, links: [], rpaths: [], type: id ? 'dylib' : 'execute')
+  # Imports are lists of symbols, by the position of the library in links.
+  def macho(id: nil, links: [], rpaths: [], imports: {},
+            type: id ? 'dylib' : 'execute')
     links = links.map { |link| link.is_a?(Array) ? link : [link, '1.0.0'] }
     JSON.generate(
-      'type' => type, 'id' => id, 'links' => links, 'rpaths' => rpaths
+      'type' => type, 'id' => id, 'links' => links, 'rpaths' => rpaths,
+      'imports' => imports
     )
   end
 

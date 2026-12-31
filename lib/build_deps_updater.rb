@@ -11,8 +11,6 @@ require_relative 'build_deps'
 class BuildDepsUpdater
   PLATFORMS = %w[macos-arm64 macos-x86_64].freeze
   DEPLOYMENT_TARGET = '12.0'
-  TAG =
-    /\A(?<name>\w[\w.+-]*)-(?<version>\d+(?:\.\d+)*)-r(?<revision>\d+)\z/.freeze
 
   # The block runs a command, and raises an error if the command fails.
   def initialize(lockfile = BuildDeps::LOCKFILE, &runner)
@@ -23,27 +21,28 @@ class BuildDepsUpdater
   end
 
   # Locks the given releases and keeps the other packages. Without tags, locks
-  # the newest release of every package. Returns a line for each change.
+  # the newest release of every package, or of every series that is locked.
+  # Returns a line for each change.
   def update(tags = [])
     locked = File.exist?(@lockfile) ? BuildDeps.read_lock(@lockfile) : {}
     tags = newest_tags(locked.keys) if tags.empty?
 
     wanted = locked.transform_values { |entry| entry['tag'] }
-    tags.each { |tag| wanted[parse_tag(tag)[:name]] = tag }
+    wanted.merge!(tags_by_key(tags))
 
     packages = lock(wanted.sort, locked)
     return [] if packages == locked
 
     write(packages)
-    wanted.sort.reject { |name, _tag| packages[name] == locked[name] }
-          .map do |name, tag|
-      "#{name}: #{locked.dig(name, 'tag') || 'not locked'} -> #{tag}"
+    wanted.sort.reject { |key, _tag| packages[key] == locked[key] }
+          .map do |key, tag|
+      "#{key}: #{locked.dig(key, 'tag') || 'not locked'} -> #{tag}"
     end
   end
 
   private
 
-  def newest_tags(names)
+  def newest_tags(keys)
     stdout, stderr, status = Open3.capture3(
       'git', 'ls-remote', '--tags', BuildDeps::REPOSITORY
     )
@@ -53,28 +52,45 @@ class BuildDepsUpdater
     end
 
     releases = stdout.scan(%r{\trefs/tags/(.+)$}).flatten
-                     .map { |tag| TAG.match(tag) }.compact
-    names.map do |name|
-      newest =
-        releases
-        .select { |release| release[:name] == name }
-        .max_by { |r| [Gem::Version.new(r[:version]), r[:revision].to_i] }
-      raise BuildDeps::Error, "Found no release of #{name}" unless newest
+                     .map { |tag| BuildDeps::TAG.match(tag) }.compact
+                     .group_by { |release| BuildDeps.lock_key(release.to_s) }
+    keys.map do |key|
+      newest = releases.fetch(key, []).max_by do |release|
+        [Gem::Version.new(release[:version]), release[:revision].to_i]
+      end
+      raise BuildDeps::Error, "Found no release of #{key}" unless newest
 
       newest.to_s
     end
   end
 
-  def parse_tag(tag)
-    TAG.match(tag) || raise(BuildDeps::Error, "Not a release tag: #{tag}")
+  def tags_by_key(tags)
+    tags.uniq.group_by { |tag| parse_key(tag) }.map do |key, (tag, *others)|
+      next [key, tag] if others.empty?
+
+      raise BuildDeps::Error,
+            "Only one release of #{key} can be locked, not " \
+            "#{[tag, *others].join(' and ')}"
+    end.to_h
+  end
+
+  def parse_key(tag)
+    release = BuildDeps::TAG.match(tag)
+    raise BuildDeps::Error, "Not a release tag: #{tag}" unless release
+
+    BuildDeps.lock_key(tag) || raise(
+      BuildDeps::Error,
+      "#{tag} is not in a supported series of #{release[:name]}: " \
+      "#{BuildDeps::SERIES[release[:name]].join(', ')}"
+    )
   end
 
   def lock(wanted, locked)
     digests = {}
-    manifests = wanted.map do |name, tag|
-      manifest, digests[name] = fetch_manifest(name, tag)
-      if locked.dig(name, 'tag') == tag &&
-         locked[name]['manifest'] != digests[name]
+    manifests = wanted.map do |key, tag|
+      manifest, digests[key] = fetch_manifest(tag)
+      if locked.dig(key, 'tag') == tag &&
+         locked[key]['manifest'] != digests[key]
         raise BuildDeps::Error, "The manifest of #{tag} is not the locked one"
       end
 
@@ -83,21 +99,22 @@ class BuildDepsUpdater
     check_set(manifests)
 
     manifests.map do |manifest|
-      name, tag = manifest.values_at('name', 'tag')
+      tag = manifest['tag']
+      key = BuildDeps.lock_key(tag)
       archives = PLATFORMS.map do |platform|
         [platform, manifest['platforms'][platform]['archive']['sha256']]
       end
-      [name, { 'tag' => tag, 'manifest' => digests[name],
-               'archives' => archives.to_h }]
+      [key, { 'tag' => tag, 'manifest' => digests[key],
+              'archives' => archives.to_h }]
     end.to_h
   end
 
-  def fetch_manifest(name, tag)
+  def fetch_manifest(tag)
     Dir.mktmpdir('build-deps') do |dir|
       file = File.join(dir, 'manifest.json')
       url = BuildDeps.release_url(tag, 'manifest.json')
       BuildDeps.download(url, file, @runner)
-      [BuildDeps.read_manifest(file, name, tag),
+      [BuildDeps.read_manifest(file, tag),
        Digest::SHA256.file(file).hexdigest]
     end
   end

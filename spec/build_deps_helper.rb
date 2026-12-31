@@ -134,7 +134,7 @@ module BuildDepsHelper # rubocop:disable Metrics/ModuleLength
         build['archive']['sha256']
       end
       file = manifest_file(manifest['tag'])
-      [manifest['name'], {
+      [BuildDeps.lock_key(manifest['tag']), {
         'tag' => manifest['tag'],
         'manifest' => Digest::SHA256.file(file).hexdigest,
         'archives' => archives
@@ -143,10 +143,12 @@ module BuildDepsHelper # rubocop:disable Metrics/ModuleLength
     File.write(lockfile, JSON.generate('packages' => packages.to_h))
   end
 
-  def build_deps(platform: 'macos-arm64', target: '12.0', run: runner)
+  def build_deps(platform: 'macos-arm64', target: '12.0', series: {},
+                 run: runner)
     BuildDeps.new(
       File.join(tmp_dir, 'work'),
-      platform: platform, deployment_target: target, lockfile: lockfile, &run
+      platform: platform, deployment_target: target, series: series,
+      lockfile: lockfile, &run
     )
   end
 end

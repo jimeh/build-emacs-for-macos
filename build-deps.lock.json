@@ -1,5 +1,13 @@
 {
   "packages": {
+    "giflib": {
+      "tag": "giflib-6.1.3-r1",
+      "manifest": "998f652ef29627c0e178d85101fd09bd9698cffeca42c0c75009e6efa34a0e15",
+      "archives": {
+        "macos-arm64": "5a5f8ee67a317705f250a7b39a99be1c80043b33df80d2a8c0abb68d7ba27e10",
+        "macos-x86_64": "b68b17947fc381648cf616dad7bfa982f2a73e688c188b32ce5f31e242a8c8d3"
+      }
+    },
     "gmp": {
       "tag": "gmp-6.3.0-r1",
       "manifest": "a766e64d8a5c7b920146c65c4b66d7a752dfbc98d62af406172a6f803a0042a8",
@@ -8,12 +16,76 @@
         "macos-x86_64": "0b30198787a512f8f6e28edda147d5c733b7ed49a97631a280b208daa37dfaf9"
       }
     },
+    "lcms2": {
+      "tag": "lcms2-2.20-r1",
+      "manifest": "e65a25437db98b45528931f45f1915d703fcbddd2446b308b8cb6f2c9542a94f",
+      "archives": {
+        "macos-arm64": "d425d19c56f6e2f69912d96293fa1aad8d660163a86ae64ed0a6fc1421877465",
+        "macos-x86_64": "e38f6639757833473fe8767f90f0afe73948d6d14b6edfdd4fce3f8f000aba74"
+      }
+    },
+    "lerc": {
+      "tag": "lerc-4.3.1-r1",
+      "manifest": "31f4399b638712d3229807042a0122edb977421ce46c92626605a6b4df6deeec",
+      "archives": {
+        "macos-arm64": "abbf682672b9b2a48c7188252e93eed0a18bba5e70c55d550ac083a387d0594d",
+        "macos-x86_64": "6375e5d08bd06f7e01ee342946a53dc17cdc2588e63ec0ea93914c5242de8ee7"
+      }
+    },
+    "libdeflate": {
+      "tag": "libdeflate-1.27-r1",
+      "manifest": "af719a26a398a28f70176519e7b82db5ebf42596f3d724a15fec0fbf6ca7b3de",
+      "archives": {
+        "macos-arm64": "8c18c63ede51109c1f7842627cc3c43cf0c7b6a324fd73eafd2cc3db7185d265",
+        "macos-x86_64": "bfd7c74b387ef7b78c060fffd230152a8c3bd630d133e050083ce4c32dd64c32"
+      }
+    },
     "libgccjit": {
       "tag": "libgccjit-16.2.0-r1",
       "manifest": "57bb5c6ab53ab316cb074d07d88c3d5a1831048700b1777531d78bd3661a4687",
       "archives": {
         "macos-arm64": "5544453c1cfb01203df809d11b7f07f1bc0050712808c1c84df732ee7192ead3",
         "macos-x86_64": "0bfb1613d48d2c235acfcaf199451038ea2446ef4ee09789e2411a79648f1f24"
+      }
+    },
+    "libjpeg-turbo": {
+      "tag": "libjpeg-turbo-3.2.2-r1",
+      "manifest": "4a9f1c014e2f5489955dc4852f04967920e860f246d5cf9cc57f3aa2ba3574e0",
+      "archives": {
+        "macos-arm64": "047945471c18e84c11d71764981e8fa6e3540a08fc07db9c171eab43c890993e",
+        "macos-x86_64": "26cfa7b760e2baec446ac0e9f0159e9f1471248d8cfe52f35d6060acf74b6729"
+      }
+    },
+    "libpng": {
+      "tag": "libpng-1.6.59-r2",
+      "manifest": "a936563b9eca1bc21518630e5b64ebf944ac0dc55f7ec819ecf1b16f6467f2a3",
+      "archives": {
+        "macos-arm64": "f457793fba946c6899808a3e3ee4b5c0f2d460488394f98baa95f6f21afe4306",
+        "macos-x86_64": "083e7b1e3c63f625693a3f79dabeeacf61bb34daf5865e3faf7381704b981644"
+      }
+    },
+    "libtiff": {
+      "tag": "libtiff-4.7.2-r1",
+      "manifest": "cec8ffc682c845a14291d000a5fb4fdc4f8f0a73d7a9fec81f23d35cecd3bf56",
+      "archives": {
+        "macos-arm64": "00f1e4137e71f31cdb91b95188d877087dec53f1a6b98c8b93dc0b46011912a3",
+        "macos-x86_64": "51aff6f0610dcfbdb3ad9cc4abce9ec1f6e54c2b844eaf76572abb8dcb4e66d4"
+      }
+    },
+    "libwebp": {
+      "tag": "libwebp-1.6.0-r1",
+      "manifest": "b7a8e2fa1ad5dc675ca2bc79d84343febf7b3e9bfc11d10ddd6f7f3c6803cc00",
+      "archives": {
+        "macos-arm64": "2eb78cdaaa95506249ad61e55449dcbede130c8bc55f67a384d7430b468b0117",
+        "macos-x86_64": "a6f2488fcf60dfb15ed1ae9032c2acefb8e6caf4ebddf95ac1e8347a64987fbe"
+      }
+    },
+    "libxml2": {
+      "tag": "libxml2-2.15.4-r1",
+      "manifest": "0d47291e631bb11fa6b4727499daf3466b2c528ca46b9b91e66f09c8fd5a407b",
+      "archives": {
+        "macos-arm64": "3dceaa70316474f449a6a64eadffb6aba68aa2f50acbfa35fc669c9fd2a98d00",
+        "macos-x86_64": "c7cc5c206f3bc7045d72d99a140b1f844a9055bc3ad1f2e1b5907ec9a261fa40"
       }
     },
     "mpc": {
@@ -32,12 +104,52 @@
         "macos-x86_64": "98c34212f53e8cb29306c7c6f3148757e27ef2ae7687901c75020624dd2d6787"
       }
     },
+    "sqlite": {
+      "tag": "sqlite-3.55.0-r1",
+      "manifest": "9c46eb05b699abd1e19de0aa4202126fca21575b38f30e20091d9f4d75abebf7",
+      "archives": {
+        "macos-arm64": "aa2f0a602383955b32f155c88f7a9c44c6f924f886e68930a63561f42782f190",
+        "macos-x86_64": "d5137121382cd9baef684ba8332105973943a5f38f66242601fdf00ee4b64c5e"
+      }
+    },
+    "tree-sitter@0.25": {
+      "tag": "tree-sitter-0.25.10-r1",
+      "manifest": "f8c64435c77e1fea56d01955024b2b7e1582196b3b934a7c3ef3a369047565bf",
+      "archives": {
+        "macos-arm64": "4e8c63171b8ec29680e57bb181b402f4d9cd0aaf1446b61c8d919bf38a8f0c5e",
+        "macos-x86_64": "384eb261f34ddfe05bc503c2c2e1aa7e0eb4b1a6a83e334fc6057264600b0ed3"
+      }
+    },
+    "tree-sitter@0.27": {
+      "tag": "tree-sitter-0.27.3-r1",
+      "manifest": "ac3d82b612bd3f3f26e3ff0a41ac3ef1f01d1dd94c0d77aa4994b19f3f71eb5a",
+      "archives": {
+        "macos-arm64": "27fb6d55b796eeb8022306e2336c37a7e6991887e2b422372613b3c84b3279f5",
+        "macos-x86_64": "5c522df631bc77cb20d930900a188d5219a84f6c3563c21f92bca713b62489be"
+      }
+    },
+    "xz": {
+      "tag": "xz-5.8.5-r1",
+      "manifest": "3b34576970d114a2223a9870bbcff327b41132f1167b550a88ae563a46734ba6",
+      "archives": {
+        "macos-arm64": "7530165ddc439a81446a4ec70811ad2c48ad216b4b3de1d910a968d750cddaaf",
+        "macos-x86_64": "8756b7c120542bbe93315ee7fb698ecea44428a3f1255140ec70ed45bb834b75"
+      }
+    },
     "zlib": {
       "tag": "zlib-1.4-r1",
       "manifest": "f3c5371fc31d5103a15fdd7fcce7ddacddaeb4fe78ed045de686316fbe3f0364",
       "archives": {
         "macos-arm64": "b624d2d28276bc597f6b47c0c49b3ccf1cf50e249cd3b527a708a6064160169d",
         "macos-x86_64": "cad0e114d1fe023a0438bcbe46e3e3f3a368effeb72981b3439189f779f3cdf8"
+      }
+    },
+    "zstd": {
+      "tag": "zstd-1.6.0-r1",
+      "manifest": "c036b0d6e90c32f5ad106c7cec34c24ea4ced9a8936977f0559d7df44d55a32b",
+      "archives": {
+        "macos-arm64": "d694c8ccb89f36bf86a31f8f6b4e986d25f03e6b6422115e0ac13fb3ca4920ed",
+        "macos-x86_64": "749b814c90e5c6dc07cdd9e850a881c1848a8dc1346908d49d1931374bc290a1"
       }
     }
   }
