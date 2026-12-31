@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/jimeh/build-emacs-for-macos/compare/v0.6.65...v0.7.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* build Emacs with libgccjit from emacs-build-deps ([#164](https://github.com/jimeh/build-emacs-for-macos/issues/164))
+
+### Features
+
+* build Emacs with libgccjit from emacs-build-deps ([#164](https://github.com/jimeh/build-emacs-for-macos/issues/164)) ([ed7ad45](https://github.com/jimeh/build-emacs-for-macos/commit/ed7ad456ce55335a7d77645561e8d296525fde09))
+
 ## [0.6.65](https://github.com/jimeh/build-emacs-for-macos/compare/v0.6.64...v0.6.65) (2026-10-18)
 
 
