@@ -1,0 +1,44 @@
+{
+  "packages": {
+    "gmp": {
+      "tag": "gmp-6.3.0-r1",
+      "manifest": "a766e64d8a5c7b920146c65c4b66d7a752dfbc98d62af406172a6f803a0042a8",
+      "archives": {
+        "macos-arm64": "ce6c0a8410fe1759ebe4117dd2165e54ff95de2187dc5bdb6247f0bbda79a2d6",
+        "macos-x86_64": "0b30198787a512f8f6e28edda147d5c733b7ed49a97631a280b208daa37dfaf9"
+      }
+    },
+    "libgccjit": {
+      "tag": "libgccjit-16.2.0-r1",
+      "manifest": "57bb5c6ab53ab316cb074d07d88c3d5a1831048700b1777531d78bd3661a4687",
+      "archives": {
+        "macos-arm64": "5544453c1cfb01203df809d11b7f07f1bc0050712808c1c84df732ee7192ead3",
+        "macos-x86_64": "0bfb1613d48d2c235acfcaf199451038ea2446ef4ee09789e2411a79648f1f24"
+      }
+    },
+    "mpc": {
+      "tag": "mpc-1.4.1-r1",
+      "manifest": "6bd7a35d7c9bcaaef964b054f77eb30289d59c7304dccaba38c12ba59c807d26",
+      "archives": {
+        "macos-arm64": "66dbedbf9a2a443867d20670700905fa9dd40d71a600117e181904c81d21f8a6",
+        "macos-x86_64": "abeea5a4684f2dae9443d3f0fd02398937412448e282319d6ad85d6249f2b663"
+      }
+    },
+    "mpfr": {
+      "tag": "mpfr-4.2.2-r1",
+      "manifest": "30a7f63751fbac5e114b34092348b5351b041925598a28c53dd61b55bf056e6a",
+      "archives": {
+        "macos-arm64": "757d1e409aae538eb42811d215b61138a75edb167f4dfc94430ef8676ddfb631",
+        "macos-x86_64": "98c34212f53e8cb29306c7c6f3148757e27ef2ae7687901c75020624dd2d6787"
+      }
+    },
+    "zlib": {
+      "tag": "zlib-1.4-r1",
+      "manifest": "f3c5371fc31d5103a15fdd7fcce7ddacddaeb4fe78ed045de686316fbe3f0364",
+      "archives": {
+        "macos-arm64": "b624d2d28276bc597f6b47c0c49b3ccf1cf50e249cd3b527a708a6064160169d",
+        "macos-x86_64": "cad0e114d1fe023a0438bcbe46e3e3f3a368effeb72981b3439189f779f3cdf8"
+      }
+    }
+  }
+}

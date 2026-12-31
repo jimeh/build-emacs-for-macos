@@ -4,12 +4,32 @@ require 'fileutils'
 require 'tmpdir'
 
 require_relative 'spec_helper'
+require_relative 'build_deps_helper'
+require_relative 'macho_helper'
 
 unless defined?(Build)
   load File.expand_path('../build-emacs-for-macos', __dir__)
 end
 
 RSpec.describe 'Build environment' do
+  include BuildDepsHelper
+  include MachOHelper
+
+  # The packages for all examples, with a linker name like the real ones.
+  let(:deps) do
+    lock(
+      publish(
+        'libgccjit', '1.0',
+        libraries: [{ file: 'libgccjit.0.dylib' }],
+        files: {
+          'include/libgccjit.h' => '', 'include/sub/other.h' => '',
+          'lib/libgccjit.0.dylib' => macho(id: '@rpath/libgccjit.0.dylib')
+        }
+      )
+    )
+    build_deps.tap(&:install)
+  end
+
   around do |example|
     original_env = ENV.to_h
     begin
@@ -29,17 +49,53 @@ RSpec.describe 'Build environment' do
       library_path = build.send(:env_LIBRARY_PATH)
       stub_dir = File.join(root_dir, 'sdk-stubs')
 
-      expect(library_path).to include(stub_dir)
-      expect(library_path).not_to include(sdk_lib_dir)
+      expect(library_path).to eq([stub_dir])
       expect(File.read(File.join(stub_dir, 'libncurses.tbd'))).to eq(
         "targets: [ arm64-macos, x86_64-macos ]\n"
       )
     end
   end
 
-  it 'includes the Command Line Tools library path for non-Nix builds' do
-    with_build_environment(use_nix: false) do |build, _root_dir, sdk_lib_dir|
-      expect(build.send(:env_LIBRARY_PATH)).to include(sdk_lib_dir)
+  it 'has only the inherited library path in Homebrew builds' do
+    with_build_environment(use_nix: false) do |build, *|
+      expect(build.send(:env_LIBRARY_PATH)).to be_empty
+    end
+
+    ENV['LIBRARY_PATH'] = '/inherited'
+    with_build_environment(use_nix: false) do |build, *|
+      expect(build.send(:env_LIBRARY_PATH)).to eq(['/inherited'])
+    end
+  end
+
+  [true, false].each do |use_nix|
+    it "puts our packages first with use_nix: #{use_nix}, also without " \
+       'native-comp' do
+      ENV['CPPFLAGS'] = '-I/inherited/include'
+      ENV['CFLAGS'] = '-I/inherited/cflags'
+      ENV['LDFLAGS'] = '-L/inherited/lib'
+      ENV['LIBRARY_PATH'] = '/inherited'
+      ENV['PKG_CONFIG_PATH'] = '/inherited/pkgconfig'
+      ENV['NIX_CFLAGS_COMPILE'] = '-isystem /nix/include'
+      ENV['NIX_LDFLAGS'] = '-L/nix/lib'
+      allow(OS).to receive(:version).and_return('14')
+
+      with_build_environment(use_nix: use_nix) do |build, _dir, sdk_lib_dir|
+        File.write(File.join(sdk_lib_dir, 'libncurses.tbd'), '')
+        build.options.merge!(native_comp: false, tree_sitter: false)
+        env = build.send(:compile_env)
+
+        expect(env['CPPFLAGS'])
+          .to eq("-I#{deps.prefix}/include -I/inherited/include")
+        expect(env['CFLAGS']).to start_with('-I/inherited/cflags -O2')
+        expect(env['LDFLAGS']).to start_with(
+          "-L#{deps.prefix}/lib -Wl,-rpath,#{deps.prefix}/lib -L/inherited/lib"
+        )
+        expect(env['LIBRARY_PATH']).to start_with('/inherited')
+        expect(env['PKG_CONFIG_PATH']).to start_with(
+          "#{deps.prefix}/lib/pkgconfig:"
+        )
+        expect(env['LDFLAGS'].end_with?('-L/nix/lib')).to be(use_nix)
+      end
     end
   end
 
@@ -59,6 +115,7 @@ RSpec.describe 'Build environment' do
 
     with_build_environment(use_nix: true, ref: 'emacs-30.2') do |build, *, **|
       expected = [
+        File.join(deps.prefix, 'lib/pkgconfig'),
         '/nix/tree-sitter-0.25/lib/pkgconfig',
         '/existing/pkgconfig'
       ]
@@ -73,6 +130,7 @@ RSpec.describe 'Build environment' do
 
     with_build_environment(use_nix: true, ref: 'emacs-32') do |build, *, **|
       expected = [
+        File.join(deps.prefix, 'lib/pkgconfig'),
         '/nix/tree-sitter-0.27/lib/pkgconfig',
         '/existing/pkgconfig'
       ]
@@ -104,13 +162,13 @@ RSpec.describe 'Build environment' do
     )
 
     with_build_environment(use_nix: false, ref: 'emacs-30.2') do |build, *, **|
-      expect(build.send(:env_PKG_CONFIG_PATH).first).to eq(
+      expect(build.send(:env_PKG_CONFIG_PATH)[1]).to eq(
         '/homebrew/opt/tree-sitter@0.25/lib/pkgconfig'
       )
     end
 
     with_build_environment(use_nix: false, ref: 'emacs-31') do |build, *, **|
-      expect(build.send(:env_PKG_CONFIG_PATH).first).to eq(
+      expect(build.send(:env_PKG_CONFIG_PATH)[1]).to eq(
         '/homebrew/opt/tree-sitter/lib/pkgconfig'
       )
     end
@@ -134,6 +192,145 @@ RSpec.describe 'Build environment' do
         Error,
         'Homebrew formula is not installed: tree-sitter@0.25'
       )
+    end
+  end
+
+  describe 'configure flags' do
+    let(:help) do
+      "  --with-native-compilation[=TYPE]\n  --with-tree-sitter   text\n"
+    end
+
+    def configure_flags(help, **options)
+      with_build_environment(use_nix: true) do |build, *|
+        build.instance_variable_set(:@configure_help, help)
+        build.options.merge!(options)
+        return build.send(:configure_flags)
+      end
+    end
+
+    it 'hides Homebrew and MacPorts from configure' do
+      expect(configure_flags(help)).to include(
+        'ac_cv_prog_BREW=', 'ac_cv_path_HAVE_MACPORTS=',
+        '--with-native-compilation=yes', '--with-tree-sitter'
+      )
+    end
+
+    it 'turns native-comp off explicitly if the source supports it' do
+      expect(configure_flags(help, native_comp: false))
+        .to include('--without-native-compilation')
+      expect(configure_flags('', native_comp: false).join(' '))
+        .not_to include('native-comp')
+    end
+  end
+
+  describe 'source tree stamp' do
+    before { Output.log_level = :error }
+    after { Output.log_level = :info }
+
+    around do |example|
+      with_build_environment(use_nix: true) do |build, root_dir, *|
+        @build = build
+        @source = File.join(root_dir, 'sources', 'emacs')
+        FileUtils.mkdir_p(File.join(@source, 'src'))
+        FileUtils.mkdir_p(File.join(@source, 'lisp'))
+        File.write(File.join(@source, 'lisp', 'loadup.el'), '(load "startup")')
+        example.run
+      end
+    end
+
+    def verify
+      @build.send(:verify_source_stamp, @source)
+    end
+
+    it 'accepts a tree that was prepared for the same packages' do
+      @build.send(:prepare_source, @source, [])
+      expect { verify }.not_to raise_error
+    end
+
+    it 'rejects a tree without a stamp' do
+      expect { verify }.to raise_error(Error, /tree #{@source} does not fit/)
+    end
+
+    it 'rejects a tree that was prepared for other packages' do
+      @build.send(:prepare_source, @source, [])
+      lock(publish('libgccjit', '1.1'))
+      @build.instance_variable_set(:@build_deps, build_deps)
+
+      expect { verify }.to raise_error(Error, /Delete it and try again/)
+    end
+
+    it 'rejects a tree with another macos-startup.el' do
+      @build.send(:prepare_source, @source, [])
+      stub_const('Build::MACOS_STARTUP_EL_CONTENT', 'other')
+
+      expect { verify }.to raise_error(Error, /Delete it and try again/)
+    end
+  end
+
+  describe 'header check' do
+    let(:own) { "#{deps.prefix}/include/libgccjit.h" }
+
+    def verify(files, native_comp: true)
+      with_build_environment(use_nix: true) do |build, root_dir, *|
+        FileUtils.mkdir_p(File.join(root_dir, 'src', 'deps'))
+        files.each do |name, headers|
+          File.write(File.join(root_dir, 'src', 'deps', name),
+                     "x.o: x.c lisp.h \\\n #{headers}\n")
+        end
+        build.options[:native_comp] = native_comp
+        build.send(:verify_headers, root_dir)
+      end
+    end
+
+    it 'accepts our headers and other headers' do
+      # pkg-config gives paths like the second one.
+      relative = "#{deps.prefix}/lib/pkgconfig/../../include/sub/other.h"
+      expect do
+        verify({ 'comp.d' => "#{own} /nix/include/foo.h",
+                 'image.d' => "#{relative} /nix/include/notlibgccjit.h" })
+      end.not_to raise_error
+    end
+
+    it 'rejects a header of ours from another directory' do
+      expect do
+        verify({ 'comp.d' => own, 'a.d' => '/opt/include/sub/other.h:' })
+      end.to raise_error(Error, %r{/a\.d has /opt/include/sub/other\.h, which})
+    end
+
+    it 'rejects native-comp without our libgccjit.h' do
+      [{ 'comp.d' => '' }, { 'emacs.d' => own }].each do |files|
+        expect { verify(files) }
+          .to raise_error(Error, /comp\.d does not have #{own}/)
+        expect { verify(files, native_comp: false) }.not_to raise_error
+      end
+    end
+  end
+
+  describe 'link check' do
+    def verify(*links)
+      with_build_environment(use_nix: true) do |build, root_dir, *|
+        write_macho(File.join(root_dir, 'Contents/MacOS/Emacs'), links: links)
+        build.send(:verify_links, root_dir)
+      end
+    end
+
+    it 'accepts our libraries and other libraries' do
+      other = write_macho(File.join(tmp_dir, 'libxml2.dylib'), id: '/libxml2')
+
+      expect do
+        verify('@rpath/libgccjit.0.dylib', other, '/usr/lib/libz.1.dylib')
+      end.not_to raise_error
+    end
+
+    it 'rejects another copy of our library' do
+      nix = write_macho(File.join(tmp_dir, 'libgccjit.0.1.dylib'),
+                        id: '/nix/store/gcc/lib/libgccjit.0.dylib')
+
+      [nix, '/usr/lib/libgccjit.0.dylib'].each do |link|
+        expect { verify(link) }.to raise_error(
+          Error, %r{/Emacs is linked to #{link} instead of #{deps.prefix}/lib}
+        )
+      end
     end
   end
 
@@ -164,12 +361,7 @@ RSpec.describe 'Build environment' do
         :@options,
         { native_comp: true, tree_sitter: true, use_nix: use_nix }
       )
-      build.instance_variable_set(
-        :@gcc_info,
-        Struct.new(:lib_dir, :darwin_lib_dir, :libgccjit_lib_dir).new(
-          '/gcc/lib', '/gcc/lib/darwin', '/libgccjit/lib'
-        )
-      )
+      build.instance_variable_set(:@build_deps, deps)
       build.define_singleton_method(:command_line_tools_library_path) do
         sdk_lib_dir
       end

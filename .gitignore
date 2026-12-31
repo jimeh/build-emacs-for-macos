@@ -2,6 +2,7 @@
 .envrc
 Formula/*
 bin
+build-deps
 builds
 sources
 tarballs
