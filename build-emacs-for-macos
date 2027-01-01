@@ -817,6 +817,8 @@ class Build
     REQUIRED_LIBRARIES.select do |unit, header, _library|
       next if unit == 'comp' && !options[:native_comp]
       next if unit == 'dbusbind' && options[:dbus] == false
+      # Emacs 27 and older read these image formats with Cocoa.
+      next if unit == 'image' && effective_version < 28
       if unit == 'treesit' && !(options[:tree_sitter] && supports_tree_sitter?)
         next
       end
