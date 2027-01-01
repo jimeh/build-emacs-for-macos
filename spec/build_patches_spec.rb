@@ -79,17 +79,22 @@ RSpec.describe 'Emacs patch selection' do
       end
     end
 
-    it 'reports an unresolved source version' do
-      build = build_for('deadbeef', version: nil)
-      source = ['AC_INIT([Not Emacs], [1.0])'].pack('m0')
-      allow(build).to receive(:github_api_get).and_return(
-        { content: source }.to_json
-      )
+    [
+      'AC_INIT([Not Emacs], [1.0])',
+      'AC_INIT([GNU Emacs, 28th Edition], [1.0])',
+      'AC_INIT(emacs, 24.5)'
+    ].each do |line|
+      it "does not detect a version from #{line}" do
+        build = build_for('deadbeef', version: nil)
+        allow(build).to receive(:github_api_get).and_return(
+          { content: [line].pack('m0') }.to_json
+        )
 
-      expect { build.send(:effective_version) }.to raise_error(
-        Error,
-        'Failed to detect Emacs version from: test-sha'
-      )
+        expect { build.send(:effective_version) }.to raise_error(
+          Error,
+          'Failed to detect Emacs version from: test-sha'
+        )
+      end
     end
   end
 

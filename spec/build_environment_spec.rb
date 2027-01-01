@@ -497,6 +497,17 @@ RSpec.describe 'Build environment' do
           expect { verify_headers }.not_to raise_error
           expect { verify_links }.not_to raise_error
         end
+
+        it 'still needs the other libraries, and librsvg' do
+          own_headers.delete('decompress')
+          libz = own_links.grep(/libz/)
+
+          expect { verify_headers }.to raise_error(Error, /decompress\.d does/)
+          expect { verify_links([*own_links, rsvg] - libz) }
+            .to raise_error(Error, /decompress\.c needs it/)
+          expect { verify_links(own_links) }
+            .to raise_error(Error, /not linked to librsvg/)
+        end
       end
 
       context 'with Emacs 28' do
