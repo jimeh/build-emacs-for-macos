@@ -42,8 +42,8 @@ The build produced does have some limitations:
 - The minimum required macOS version is 12. With Homebrew, it is usually the
   version of the machine that the application was built on, because the compiler
   builds Emacs for that version unless `MACOSX_DEPLOYMENT_TARGET` is set. The
-  Jansson of Homebrew, which only Emacs 29 and older use, requires that version
-  too.
+  Jansson of Homebrew, which only Emacs 29 and older use, can also require a
+  newer version.
 - The application is not signed automatically, but the CLI tool used to sign the
   nightly builds is available. Run `go run ./cmd/emacs-builder package --help`
   for details. More detailed instructions will come soon.
@@ -278,8 +278,9 @@ The build stops in these cases:
 - Emacs uses the headers or the library of another copy.
 - Emacs was built without a feature that needs one of these packages, and no
   option turned the feature off.
-- Emacs uses any other header or library of Nix or Homebrew. Only Jansson is
-  allowed, and only if the source of Emacs uses it.
+- Emacs is linked to any other library that is not a part of macOS. Only the
+  Jansson of Nix or Homebrew is allowed, and only if the source of Emacs uses
+  it.
 
 ## Certificates
 

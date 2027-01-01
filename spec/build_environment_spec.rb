@@ -167,6 +167,11 @@ RSpec.describe 'Build environment' do
       expect(configure_flags('').join(' ')).not_to include('tree-sitter')
     end
 
+    it 'turns SVG support off' do
+      expect(configure_flags(help, rsvg: false)).to include('--without-rsvg')
+      expect(configure_flags(help)).not_to include('--without-rsvg')
+    end
+
     it 'turns native-comp off explicitly if the source supports it' do
       expect(configure_flags(help, native_comp: false))
         .to include('--without-native-compilation')
@@ -236,11 +241,11 @@ RSpec.describe 'Build environment' do
     end
 
     # Puts a tarball of the source where a finished download would be.
-    def write_tarball(root_dir, version)
+    def write_tarball(root_dir, version, files = {})
       content = File.join(tmp_dir, 'source')
       { 'src/emacs.c' => '', 'lisp/loadup.el' => '(load "startup")',
         'configure.ac' => "AC_INIT([GNU Emacs], [#{version}], [], [])\n" }
-        .each do |file, text|
+        .merge(files).each do |file, text|
           target = File.join(content, name, file)
           FileUtils.mkdir_p(File.dirname(target))
           File.write(target, text)
@@ -284,6 +289,43 @@ RSpec.describe 'Build environment' do
       end
     end
 
+    [true, false].product([true, false]).each do |use_nix, jansson|
+      it 'checks Emacs, and embeds Jansson only if the source uses it, with ' \
+         "use_nix: #{use_nix} and jansson: #{jansson}" do
+        lock_series('0.25.10')
+        json = jansson ? '#include <jansson.h>' : ''
+
+        Dir.mktmpdir('build-order-test') do |root_dir|
+          brew_dir = File.join(root_dir, 'brew')
+          FileUtils.mkdir(brew_dir)
+          write_tarball(root_dir, '29.4', 'src/json.c' => json)
+          build = new_build(root_dir)
+          build.options.merge!(use_nix: use_nix, native_comp: false)
+          allow(build).to receive_messages(
+            autogen: nil, compile_source: 'Emacs.app', brew_dir: brew_dir,
+            create_build_dir: %w[out out/Emacs.app], handle_native_lisp: nil,
+            verify_headers: nil, verify_links: nil
+          )
+          [CLIHelperEmbedder, CSourcesEmbedder].each do |embedder|
+            allow(embedder).to receive(:new)
+              .and_return(instance_double(embedder, embed: nil))
+          end
+          allow(LibEmbedder).to receive(:new).and_raise('embed')
+
+          expect { build.build }.to raise_error('embed')
+          dir = use_nix ? '/nix/store' : File.realpath(brew_dir)
+          expect(LibEmbedder).to have_received(:new).with(
+            'out/Emacs.app', an_instance_of(BuildDeps), (dir if jansson),
+            anything
+          )
+          expect(build).to have_received(:verify_headers)
+            .with(build.source_dir)
+          expect(build).to have_received(:verify_links)
+            .with('Emacs.app', build.source_dir)
+        end
+      end
+    end
+
     it 'does not change the source if the Tree-sitter series is missing' do
       lock_series('0.25.10')
 
@@ -323,7 +365,8 @@ RSpec.describe 'Build environment' do
         'gnutls' => %w[gnutls/gnutls.h],
         'image' => %w[gif_lib.h jpeglib.h libpng16/png.h tiffio.h
                       webp/decode.h webp/demux.h librsvg-2.0/librsvg/rsvg.h
-                      gdk-pixbuf-2.0/gdk-pixbuf/gdk-pixbuf.h glib-2.0/glib.h],
+                      gdk-pixbuf-2.0/gdk-pixbuf/gdk-pixbuf.h glib-2.0/glib.h
+                      glib-2.0/glibconfig.h],
         'lcms' => %w[lcms2.h], 'sqlite' => %w[sqlite3.h],
         'treesit' => %w[tree_sitter/api.h],
         'xml' => %w[libxml2/libxml/tree.h]
@@ -397,11 +440,10 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    it 'accepts our headers and libraries, and others' do
+    it 'accepts our headers and libraries, and other files and libraries' do
       # pkg-config gives paths like this one.
       own_headers['image'].push(
         "#{deps.prefix}/lib/pkgconfig/../../include/png.h",
-        '/opt/include/notpng.h',
         # Newer compilers list this file of the SDK.
         '/nix/store/sdk/MacOSX.sdk/SDKSettings.json'
       )
@@ -418,10 +460,17 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    it 'rejects a header of ours from another directory' do
-      expect do
-        verify_headers(own_headers.merge('a' => ['/opt/webp/decode.h:']))
-      end.to raise_error(Error, %r{/a\.d has /opt/webp/decode\.h, which is not})
+    it 'rejects any header from another directory' do
+      # Nix and Homebrew have glibconfig.h in another directory than we do.
+      %w[/opt/webp/decode.h /opt/include/other.h
+         /nix/store/glib/lib/glib-2.0/include/glibconfig.h
+         /opt/homebrew/opt/glib/lib/glib-2.0/include/glibconfig.h
+         /usr/local/opt/glib/lib/glib-2.0/include/glibconfig.h].each do |header|
+        expect { verify_headers(own_headers.merge('a' => ["#{header}:"])) }
+          .to raise_error(
+            Error, %r{/a\.d has #{header}, which is not from \S*/include\z}
+          )
+      end
     end
 
     it 'rejects each header that is not ours' do
@@ -475,19 +524,9 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    it 'rejects any other header of Nix' do
-      # Its path differs from that of ours.
-      header = '/nix/store/glib/lib/glib-2.0/include/glibconfig.h'
-      own_headers['image'] << header
-
-      expect { verify_headers }.to raise_error(
-        Error, %r{/image\.d has #{header}, which is not from \S*/include\z}
-      )
-    end
-
-    it 'accepts only the headers of Jansson from Nix if the source uses it' do
+    it 'accepts only the headers of Jansson if the source uses it' do
       jansson = %w[jansson.h jansson_config.h]
-                .map { |file| "/nix/store/jansson/include/#{file}" }
+                .map { |file| "/opt/homebrew/opt/jansson/include/#{file}" }
       own_headers['json'] = jansson
 
       expect { verify_headers }
@@ -496,10 +535,9 @@ RSpec.describe 'Build environment' do
       includes['json.c'] = ['<jansson.h>']
       expect { verify_headers }.not_to raise_error
 
-      own_headers['json'] = ['/nix/store/other/include/other.h']
-      expect { verify_headers }.to raise_error(
-        Error, %r{/other\.h, which .* or Jansson from /nix/store\z}
-      )
+      own_headers['json'] = ['/opt/homebrew/include/other.h']
+      expect { verify_headers }
+        .to raise_error(Error, %r{/other\.h, which .*/include or Jansson\z})
     end
 
     it 'needs nothing for SVG images if they are turned off' do

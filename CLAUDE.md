@@ -87,8 +87,12 @@ never looks up releases.
   most features silently.
 - Jansson is the only library that can come from Nix or Homebrew. `jansson_dir`
   allows it if `src/json.c` includes `jansson.h`, as in Emacs 29 and older.
-  `verify_headers` stops the build for any other header of Nix or Homebrew, and
-  `LibEmbedder` for any other library that is not ours or a part of macOS.
+  `LibEmbedder` stops the build for any other library that is not ours or a part
+  of macOS.
+- `verify_headers` accepts only our headers and those of Jansson. The dependency
+  files omit system headers, such as those of packages in the Nix shell, so it
+  also needs each header in `REQUIRED_LIBRARIES` and `SVG_LIBRARIES` from our
+  prefix.
 - The path of the prefix contains a digest of the locked files. A source tree
   has a stamp with this path, and cannot be reused for another set.
 - `BuildDeps.check_set` is a port of `src/set.ts` in `jimeh/emacs-build-deps`.

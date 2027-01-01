@@ -226,7 +226,8 @@ class Build
   SVG_LIBRARIES = [
     %w[image librsvg/rsvg.h librsvg-2],
     %w[image gdk-pixbuf/gdk-pixbuf.h libgdk_pixbuf-2],
-    %w[image glib.h libglib-2]
+    %w[image glib.h libglib-2],
+    %w[image glibconfig.h libglib-2]
   ].freeze
 
   attr_reader :root_dir
@@ -381,16 +382,13 @@ class Build
     @brew_dir ||= `brew --prefix`.chomp
   end
 
-  # The directory of Nix or Homebrew.
-  def foreign_dir
-    use_nix? ? '/nix/store' : File.realpath(brew_dir)
-  end
-
-  # Returns the directory that Jansson can come from. It is nil if the source
-  # does not use Jansson, like Emacs 30 and later. All other libraries must come
-  # from our packages.
+  # Returns the directory of Nix or Homebrew that Jansson can come from. It is
+  # nil if the source does not use Jansson, like Emacs 30 and later. All other
+  # libraries must come from our packages.
   def jansson_dir(source)
-    foreign_dir if includes?(source, 'json', 'jansson.h')
+    return unless includes?(source, 'json', 'jansson.h')
+
+    use_nix? ? '/nix/store' : File.realpath(brew_dir)
   end
 
   def build_deps
@@ -854,34 +852,26 @@ class Build
     end
   end
 
-  # Fails if the compiler used another copy of a header of our packages, or a
-  # header of Nix or Homebrew that is not one of Jansson. Also fails if a
-  # feature that needs our headers is missing, because configure drops most
-  # features silently. The dependency files omit system headers, such as those
-  # that Nix adds with -isystem, so ours must be listed for the files that need
-  # them.
+  # Fails if a dependency file of the compiler has a header that is not from our
+  # packages, or from Jansson if the source uses it. Also fails if it does not
+  # have one of ours that it needs. Then the feature is missing, because
+  # configure drops most features silently, or another copy was used. The files
+  # omit system headers, such as those that Nix adds with -isystem. So they do
+  # not show every other header, but LibEmbedder finds all other libraries.
   def verify_headers(source)
     include_dir = File.join(build_deps.prefix, 'include')
-    names = Dir[File.join(include_dir, '**', '*.h')].map do |header|
-      header.sub(include_dir, '')
-    end
     deps_dir = File.join(source, 'src', 'deps')
-    other_dir = foreign_dir
-    jansson = jansson_dir(source)
-    jansson_headers = jansson ? %w[jansson.h jansson_config.h] : []
+    jansson = jansson_dir(source) ? %w[jansson.h jansson_config.h] : []
 
     Dir[File.join(deps_dir, '*.d')].each do |file|
       foreign = header_paths(file).find do |header|
-        next if header.start_with?("#{include_dir}/")
-        next true if header.end_with?(*names)
-
-        header.start_with?("#{other_dir}/") &&
-          !jansson_headers.include?(File.basename(header))
+        !header.start_with?("#{include_dir}/") &&
+          !jansson.include?(File.basename(header))
       end
       next if foreign.nil?
 
       fatal "#{file} has #{foreign}, which is not from #{include_dir}" \
-            "#{" or Jansson from #{jansson}" if jansson}"
+            "#{' or Jansson' if jansson.any?}"
     end
 
     required_libraries(source).each do |unit, header, _library|
