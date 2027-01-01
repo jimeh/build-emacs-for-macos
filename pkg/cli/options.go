@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
 	cli2 "github.com/urfave/cli/v2"
 )
 
@@ -45,5 +46,14 @@ func actionWrapper(
 		c.Context = ctx
 
 		return f(c, opts)
+	}
+}
+
+func retryTimeoutFlag() cli2.Flag {
+	return &cli2.DurationFlag{
+		Name: "retry-timeout",
+		Usage: "keep retrying temporary Apple service failures for this " +
+			"long, 0 disables retries",
+		Value: retry.DefaultTimeout,
 	}
 }

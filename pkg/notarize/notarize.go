@@ -2,14 +2,23 @@ package notarize
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"time"
 
-	"github.com/bearer/gon/notarize"
-	"github.com/bearer/gon/staple"
 	"github.com/hashicorp/go-hclog"
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
+)
+
+const (
+	// totalTimeout limits a whole notarization, including all retries and the
+	// time Apple needs to process the submission.
+	totalTimeout = 3 * time.Hour
+
+	pollInterval = 10 * time.Second
 )
 
 type Options struct {
@@ -19,105 +28,179 @@ type Options struct {
 	Password string
 	Provider string
 	Staple   bool
+	Retry    retry.Policy
 }
 
+// Notarize submits a file to Apple's notary service, waits for the result, and
+// optionally staples the ticket to the file. Temporary failures of each step
+// are retried according to opts.Retry.
 func Notarize(ctx context.Context, opts *Options) error {
-	logger := hclog.FromContext(ctx).Named("notarize")
-
-	notarizeOpts := &notarize.Options{
-		File:        opts.File,
-		DeveloperId: opts.Username,
-		Password:    opts.Password,
-		Provider:    opts.Provider,
-		BaseCmd:     exec.CommandContext(ctx, ""),
-		Status: &status{
-			Lock:   &sync.Mutex{},
-			Logger: logger,
-		},
-		// Ensure we don't log anything from the notarize package, as it will
-		// log the password. We'll handle logging ourselves.
-		Logger: hclog.NewNullLogger(),
-	}
-
-	logger.Info("notarizing", "file", filepath.Base(opts.File))
-
-	info, _, err := notarize.Notarize(ctx, notarizeOpts)
+	xcrun, err := exec.LookPath("xcrun")
 	if err != nil {
 		return err
 	}
 
-	logger.Info(
-		"notarization complete",
-		"status", info.Status,
-		"message", info.StatusMessage,
+	ctx, cancel := context.WithTimeoutCause(
+		ctx, totalTimeout,
+		fmt.Errorf("notarization took longer than %s", totalTimeout),
 	)
+	defer cancel()
 
-	if opts.Staple {
-		logger.Info("stapling", "file", filepath.Base(opts.File))
-		err := staple.Staple(ctx, &staple.Options{
-			File:    opts.File,
-			BaseCmd: exec.CommandContext(ctx, ""),
-		})
+	n := &notarizer{
+		opts:           opts,
+		logger:         hclog.FromContext(ctx).Named("notarize"),
+		xcrun:          xcrun,
+		pollInterval:   pollInterval,
+		commandTimeout: commandTimeout,
+	}
+
+	return n.notarize(ctx)
+}
+
+type notarizer struct {
+	opts           *Options
+	logger         hclog.Logger
+	xcrun          string
+	pollInterval   time.Duration
+	commandTimeout time.Duration
+}
+
+func (n *notarizer) notarize(ctx context.Context) error {
+	file := filepath.Base(n.opts.File)
+
+	n.logger.Info("submitting file for notarization", "file", file)
+	id, err := n.submit(ctx)
+	if err != nil {
+		return err
+	}
+
+	n.logger.Info("submitted, waiting for result from Apple", "id", id)
+	err = n.waitForResult(ctx, id)
+	if err != nil {
+		return fmt.Errorf("notarization submission %s: %w", id, err)
+	}
+
+	if n.opts.Staple {
+		n.logger.Info("stapling", "file", file)
+		err = n.staple(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("notarization submission %s: %w", id, err)
 		}
+		n.logger.Info("stapling complete", "file", file)
 	}
 
 	return nil
 }
 
-type status struct {
-	Lock   *sync.Mutex
-	Logger hclog.Logger
-
-	lastinfoStatus     string
-	lastInfoStatusTime time.Time
-
-	lastLogStatus     string
-	lastLogStatusTime time.Time
+// submission is the part of notarytool's JSON output that we use. The submit
+// command does not set Status.
+type submission struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
 }
 
-var _ notarize.Status = (*status)(nil)
+// submit uploads the file and returns the ID of the submission.
+func (n *notarizer) submit(ctx context.Context) (string, error) {
+	s, err := n.notarytool(ctx, "submit", n.opts.File)
+	if err != nil {
+		return "", err
+	}
+	if s.ID == "" {
+		return "", errors.New("notarytool submit: no submission ID in output")
+	}
 
-func (s *status) Submitting() {
-	s.Lock.Lock()
-	defer s.Lock.Unlock()
-
-	s.Logger.Info("submitting file for notarization...")
+	return s.ID, nil
 }
 
-func (s *status) Submitted(uuid string) {
-	s.Lock.Lock()
-	defer s.Lock.Unlock()
+// waitForResult polls the submission until Apple has accepted or refused it.
+func (n *notarizer) waitForResult(ctx context.Context, id string) error {
+	var lastStatus string
+	var lastLogged time.Time
 
-	msg := "submitted, waiting for result from Apple"
-	if s.Logger.IsDebug() {
-		s.Logger.Debug(msg, "uuid", uuid)
-	} else {
-		s.Logger.Info(msg)
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(n.pollInterval):
+		}
+
+		s, err := n.notarytool(ctx, "info", id)
+		if err != nil {
+			return err
+		}
+		status, message := n.redact(s.Status), n.redact(s.Message)
+
+		switch s.Status {
+		case "Accepted":
+			n.logger.Info(
+				"notarization complete", "status", status, "message", message,
+			)
+
+			return nil
+		case "In Progress":
+			if status != lastStatus || time.Since(lastLogged) >= time.Minute {
+				n.logger.Info("status update", "status", status)
+				lastStatus, lastLogged = status, time.Now()
+			}
+		default:
+			return fmt.Errorf("status %q: %s", status, message)
+		}
 	}
 }
 
-func (s *status) InfoStatus(info notarize.Info) {
-	s.Lock.Lock()
-	defer s.Lock.Unlock()
-
-	if s.lastinfoStatus != info.Status ||
-		time.Now().After(s.lastInfoStatusTime.Add(60*time.Second)) {
-		s.lastinfoStatus = info.Status
-		s.lastInfoStatusTime = time.Now()
-		s.Logger.Info("status update", "status", info.Status)
+// notarytool runs a notarytool command for a file or submission ID, with
+// retries.
+func (n *notarizer) notarytool(
+	ctx context.Context,
+	command string,
+	target string,
+) (*submission, error) {
+	name := "notarytool " + command
+	args := []string{
+		"notarytool", command, target,
+		"--apple-id", n.opts.Username,
+		"--password", n.opts.Password,
+		"--team-id", n.opts.Provider,
+		"--output-format", "json",
 	}
+
+	isPermanent := isPermanentSubmitError
+	if command == "info" {
+		isPermanent = isPermanentInfoError
+	}
+
+	var result submission
+	err := retry.Do(ctx, n.opts.Retry, name, func() error {
+		stdout, err := n.run(ctx, name, args, isPermanent)
+		if err != nil {
+			return err
+		}
+
+		err = json.Unmarshal(stdout, &result)
+		if err != nil {
+			return fmt.Errorf(
+				"%s: cannot parse output: %w: %s",
+				name, err, n.redact(string(stdout)),
+			)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &result, nil
 }
 
-func (s *status) LogStatus(log notarize.Log) {
-	s.Lock.Lock()
-	defer s.Lock.Unlock()
+func (n *notarizer) staple(ctx context.Context) error {
+	name := "stapler staple"
+	args := []string{"stapler", "staple", n.opts.File}
 
-	if s.lastLogStatus != log.Status ||
-		time.Now().After(s.lastLogStatusTime.Add(60*time.Second)) {
-		s.lastLogStatus = log.Status
-		s.lastLogStatusTime = time.Now()
-		s.Logger.Info("log status update", "status", log.Status)
-	}
+	return retry.Do(ctx, n.opts.Retry, name, func() error {
+		_, err := n.run(ctx, name, args, isPermanentStaplerError)
+
+		return err
+	})
 }

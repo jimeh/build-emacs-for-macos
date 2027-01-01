@@ -5,6 +5,7 @@ import (
 
 	"github.com/jimeh/build-emacs-for-macos/pkg/notarize"
 	"github.com/jimeh/build-emacs-for-macos/pkg/plan"
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
 	cli2 "github.com/urfave/cli/v2"
 )
 
@@ -47,6 +48,7 @@ func notarizeCmd() *cli2.Command {
 				EnvVars:   []string{"EMACS_BUILDER_PLAN"},
 				TakesFile: true,
 			},
+			retryTimeoutFlag(),
 		},
 		Action: actionWrapper(notarizeAction),
 	}
@@ -60,6 +62,7 @@ func notarizeAction(c *cli2.Context, _ *Options) error {
 		Password: c.String("ac-password"),
 		Provider: c.String("ac-provider"),
 		Staple:   c.Bool("staple"),
+		Retry:    retry.NewPolicy(c.Duration("retry-timeout")),
 	}
 
 	if f := c.String("plan"); f != "" {

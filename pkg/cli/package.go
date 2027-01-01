@@ -11,6 +11,7 @@ import (
 	"github.com/jimeh/build-emacs-for-macos/pkg/dmg"
 	"github.com/jimeh/build-emacs-for-macos/pkg/notarize"
 	"github.com/jimeh/build-emacs-for-macos/pkg/plan"
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
 	"github.com/jimeh/build-emacs-for-macos/pkg/sign"
 	cli2 "github.com/urfave/cli/v2"
 )
@@ -98,6 +99,7 @@ func packageCmd() *cli2.Command {
 				EnvVars:   []string{"EMACS_BUILDER_PLAN"},
 				TakesFile: true,
 			},
+			retryTimeoutFlag(),
 		},
 		Action: actionWrapper(packageAction),
 	}
@@ -129,6 +131,7 @@ func packageAction(c *cli2.Context, opts *Options) error {
 			Timestamp: true,
 			Force:     true,
 			Verbose:   c.Bool("verbose"),
+			Retry:     retry.NewPolicy(c.Duration("retry-timeout")),
 		}
 
 		if p != nil {
@@ -185,6 +188,7 @@ func packageAction(c *cli2.Context, opts *Options) error {
 			Password: c.String("ac-password"),
 			Provider: c.String("ac-provider"),
 			Staple:   c.Bool("staple"),
+			Retry:    retry.NewPolicy(c.Duration("retry-timeout")),
 		}
 
 		err = notarize.Notarize(c.Context, notarizeOpts)

@@ -30,6 +30,9 @@ func Emacs(ctx context.Context, appBundle string, opts *Options) error {
 		return err
 	}
 
+	ctx, cancel := withTotalTimeout(ctx)
+	defer cancel()
+
 	logger := hclog.FromContext(ctx).Named("sign")
 	logger.Info("preparing to sign Emacs.app", "app", appBundle)
 
