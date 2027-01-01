@@ -35,6 +35,13 @@ type Options struct {
 // optionally staples the ticket to the file. Temporary failures of each step
 // are retried according to opts.Retry.
 func Notarize(ctx context.Context, opts *Options) error {
+	if opts.Username == "" || opts.Password == "" || opts.Provider == "" {
+		return errors.New(
+			"notarization needs an Apple Connect username, password, and " +
+				"provider",
+		)
+	}
+
 	xcrun, err := exec.LookPath("xcrun")
 	if err != nil {
 		return err
@@ -74,17 +81,18 @@ func (n *notarizer) notarize(ctx context.Context) error {
 		return err
 	}
 
-	n.logger.Info("submitted, waiting for result from Apple", "id", id)
+	shownID := n.redact(id)
+	n.logger.Info("submitted, waiting for result from Apple", "id", shownID)
 	err = n.waitForResult(ctx, id)
 	if err != nil {
-		return fmt.Errorf("notarization submission %s: %w", id, err)
+		return fmt.Errorf("notarization submission %s: %w", shownID, err)
 	}
 
 	if n.opts.Staple {
 		n.logger.Info("stapling", "file", file)
 		err = n.staple(ctx)
 		if err != nil {
-			return fmt.Errorf("notarization submission %s: %w", id, err)
+			return fmt.Errorf("notarization submission %s: %w", shownID, err)
 		}
 		n.logger.Info("stapling complete", "file", file)
 	}

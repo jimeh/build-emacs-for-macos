@@ -27,7 +27,8 @@ const (
 
 // timestampErrors are the codesign messages for failures of Apple's timestamp
 // service. codesign exits with 1 for all errors, so only the message tells
-// these apart from permanent ones.
+// these apart from permanent ones. They are the English messages, and macOS has
+// translations of them.
 var timestampErrors = []string{
 	"A timestamp was expected but was not found.",
 	"The timestamp service is not available.",

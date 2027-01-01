@@ -403,3 +403,54 @@ func TestNotarize_findsXcrunInPath(t *testing.T) {
 	require.ErrorContains(t, err, "401")
 	assert.Len(t, f.runs("submit"), 1)
 }
+
+func TestNotarize_passwordInSubmissionID(t *testing.T) {
+	f := newFixture(t, fakeTools{
+		submit: `echo '{"id": "` + testPassword + `"}'`,
+		info:   httpError("401."),
+	})
+
+	err := f.notarize(f.ctx)
+
+	require.ErrorContains(t, err, "notarization submission [REDACTED]: ")
+	assert.NotContains(t, f.logs.String(), testPassword)
+}
+
+func TestNotarize_missingCredentials(t *testing.T) {
+	for _, name := range []string{"username", "password", "provider"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, fakeTools{})
+			switch name {
+			case "username":
+				f.opts.Username = ""
+			case "password":
+				f.opts.Password = ""
+			case "provider":
+				f.opts.Provider = ""
+			}
+
+			err := Notarize(f.ctx, f.opts)
+
+			require.ErrorContains(t, err, "notarization needs")
+			assert.Empty(t, f.runs("submit"))
+		})
+	}
+}
+
+func TestIsPermanent(t *testing.T) {
+	for status, want := range map[string]bool{
+		"400": true, "401": true, "403": true, "404": true, "408": false,
+		"425": false, "429": false, "500": false, "503": false,
+	} {
+		output := "Error: HTTP status code: " + status + "."
+		assert.Equal(t, want, isPermanentSubmitError(1, output), status)
+		assert.Equal(t,
+			want && status != "404", isPermanentInfoError(1, output), status,
+		)
+	}
+	for exitCode, want := range map[int]bool{
+		64: true, 65: false, 66: true, 68: false, 73: true, 77: true,
+	} {
+		assert.Equal(t, want, isPermanentStaplerError(exitCode, ""), exitCode)
+	}
+}
