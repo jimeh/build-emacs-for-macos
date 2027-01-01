@@ -98,11 +98,20 @@ never looks up releases.
 Uses `urfave/cli/v2` framework. Key packages in `pkg/`:
 
 - `cli/`: Commands (plan, sign, sign-files, notarize, package, release, cask)
-- `sign/`: macOS code signing via `codesign`
+- `retry/`: Retries with growing delays for steps that depend on Apple services
+  - Only errors wrapped with `retry.Temporary` are retried. `--retry-timeout` on
+    `sign`, `sign-files`, `notarize`, and `package` limits the retries of each
+    step, and constants in `sign/` and `notarize/` limit the whole operation.
+- `sign/`: macOS code signing via `codesign`, one run per file
+  - codesign exits with 1 for all errors, so only the messages of the timestamp
+    service are temporary. Every attempt must use the same arguments.
   - Keep Hardened Runtime resource entitlements aligned with the corresponding
     privacy usage descriptions. Developer ID-signed builds need both to request
     access to audio input, camera, contacts, calendars, location, and Photos.
-- `notarize/`: Apple notarization workflow via `notarytool`
+- `notarize/`: Apple notarization workflow via `xcrun notarytool` and `stapler`
+  - Never upload again after a successful submit. Later steps use its ID.
+  - Pass all tool output through `redact` before it becomes an error or a log
+    line, as it may contain the password.
 - `release/`: GitHub release management
 - `dmgbuild/`: DMG creation using Python dmgbuild
 - `plan/`: Build plan JSON parsing and management

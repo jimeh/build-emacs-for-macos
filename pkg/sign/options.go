@@ -1,6 +1,10 @@
 package sign
 
-import "io"
+import (
+	"io"
+
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
+)
 
 type Options struct {
 	Identity         string
@@ -13,4 +17,5 @@ type Options struct {
 	Verbose          bool
 	Output           io.Writer
 	CodeSignCmd      string
+	Retry            retry.Policy
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/jimeh/build-emacs-for-macos/pkg/plan"
+	"github.com/jimeh/build-emacs-for-macos/pkg/retry"
 	"github.com/jimeh/build-emacs-for-macos/pkg/sign"
 	cli2 "github.com/urfave/cli/v2"
 )
@@ -70,6 +71,7 @@ func signCmd() *cli2.Command {
 				EnvVars:   []string{"EMACS_BUILDER_PLAN"},
 				TakesFile: true,
 			},
+			retryTimeoutFlag(),
 		},
 		Action: actionWrapper(signAction),
 	}
@@ -84,6 +86,7 @@ func signAction(c *cli2.Context, opts *Options) error {
 		Force:       c.Bool("force"),
 		Verbose:     c.Bool("verbose"),
 		CodeSignCmd: c.String("codesign"),
+		Retry:       retry.NewPolicy(c.Duration("retry-timeout")),
 	}
 
 	if v := c.StringSlice("entitlements"); len(v) > 0 {
@@ -145,6 +148,7 @@ func signFilesAction(c *cli2.Context, opts *Options) error {
 		Force:       c.Bool("force"),
 		Verbose:     c.Bool("verbose"),
 		CodeSignCmd: c.String("codesign"),
+		Retry:       retry.NewPolicy(c.Duration("retry-timeout")),
 	}
 
 	if v := c.StringSlice("entitlements"); len(v) > 0 {
