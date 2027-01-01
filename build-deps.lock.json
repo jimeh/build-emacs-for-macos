@@ -88,6 +88,14 @@
         "macos-x86_64": "507ec582ef86721f807e0f26057ae538b2fc1fa919beeedbee65871008b3cfe5"
       }
     },
+    "jansson": {
+      "tag": "jansson-2.15.1-r1",
+      "manifest": "c8a932dcf151b61dfa40929ca3c5d2b13eb2ab772573c98f2bb3aadb3e221fe9",
+      "archives": {
+        "macos-arm64": "5632c725c8f733b5c26f72fda776ed5504db244e4753b2f3dc0f15857ba0707e",
+        "macos-x86_64": "e83c7f42c748624993ad93e104a6cdecec35785dbfca1f99358da37ee78d00cf"
+      }
+    },
     "lcms2": {
       "tag": "lcms2-2.20-r1",
       "manifest": "e65a25437db98b45528931f45f1915d703fcbddd2446b308b8cb6f2c9542a94f",

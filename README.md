@@ -41,9 +41,7 @@ The build produced does have some limitations:
   application will be that of the machine it was built on.
 - The minimum required macOS version is 12. With Homebrew, it is usually the
   version of the machine that the application was built on, because the compiler
-  builds Emacs for that version unless `MACOSX_DEPLOYMENT_TARGET` is set. The
-  Jansson of Homebrew, which only Emacs 29 and older use, can also require a
-  newer version.
+  builds Emacs for that version unless `MACOSX_DEPLOYMENT_TARGET` is set.
 - The application is not signed automatically, but the CLI tool used to sign the
   nightly builds is available. Run `go run ./cmd/emacs-builder package --help`
   for details. More detailed instructions will come soon.
@@ -56,16 +54,16 @@ Required with both Nix and Homebrew approaches:
 
 With both approaches, the build script downloads the libraries of Emacs itself,
 such as libgccjit, Tree-sitter, GnuTLS, and librsvg. See
-[Build dependencies](#build-dependencies). Nix or Homebrew supply the build
-tools, and Jansson, which only Emacs 29 and older use.
+[Build dependencies](#build-dependencies). Nix or Homebrew only supply the build
+tools.
 
 ### Nix
 
 The [Nix](https://nixos.org/) package manager is the preferred and most reliable
-way to install all dependencies required to build Emacs, by way of a Nix flake
+way to install all tools required to build Emacs, by way of a Nix flake
 included in the project root.
 
-To install all required dependencies within the nix shell, run:
+To install all required tools within the nix shell, run:
 
 ```
 nix develop --command make bootstrap
@@ -74,7 +72,7 @@ nix develop --command make bootstrap
 ### Homebrew
 
 If you do not have Nix installed, then the alternative way to manage and install
-build-time dependencies is via [Homebrew](https://brew.sh/).
+build tools is via [Homebrew](https://brew.sh/).
 
 Ruby 3.3.x or later is also needed to execute the build script. Earlier versions
 may work, but are untested. Simplest way to install a recent Ruby version is via
@@ -84,7 +82,7 @@ Homebrew:
 brew install ruby
 ```
 
-And finally, to install all built-time dependencies, run:
+And finally, to install all build tools, run:
 
 ```
 make bootstrap
@@ -154,7 +152,7 @@ Options:
         --preview                    Print preview details about build and exit.
     -j, --parallel COUNT             Compile using COUNT parallel processes (detected: 16)
         --git-sha SHA                Override detected git SHA of specified branch allowing builds of old commits
-        --[no-]use-nix               Use Nix instead of Homebrew to find dependencies (default: enabled if IN_NIX_SHELL is set)
+        --[no-]use-nix               Use Nix instead of Homebrew to find build tools (default: enabled if IN_NIX_SHELL is set)
         --[no-]tree-sitter           Enable/disable tree-sitter if supported (default: enabled)
         --[no-]native-comp           Enable/disable native-comp (default: enabled if supported)
         --optimize                   Shorthand for --native-march --native-mtune --fomit-frame-pointer (default: disabled)
@@ -231,6 +229,7 @@ Every build uses these packages from
 - librsvg for SVG images, with GLib and gdk-pixbuf, which Emacs also uses
   directly
 - libxml2, SQLite, Tree-sitter, and zlib
+- Jansson for JSON in Emacs 27 to 29. Newer versions do not need it.
 - GnuTLS for HTTPS and other encrypted connections
 - libdbus for D-Bus
 - libgccjit for native-compilation
@@ -239,8 +238,8 @@ Every build uses these packages from
   HarfBuzz, Graphite2, FriBidi, libthai, libdatrie, PCRE2, and dav1d
 
 The build installs all of them, also with options such as `--no-native-comp` or
-`--no-tree-sitter`. The application contains no other libraries, except for the
-Jansson of Nix or Homebrew in Emacs 29 and older.
+`--no-tree-sitter`. The application contains only those that it uses, and no
+other libraries.
 
 `build-deps.lock.json` has the exact release of each package, and the SHA-256
 digests of its manifest and of its archive for each architecture. The build
@@ -278,9 +277,7 @@ The build stops in these cases:
 - Emacs uses the headers or the library of another copy.
 - Emacs was built without a feature that needs one of these packages, and no
   option turned the feature off.
-- Emacs is linked to any other library that is not a part of macOS. Only the
-  Jansson of Nix or Homebrew is allowed, and only if the source of Emacs uses
-  it.
+- Emacs is linked to any other library that is not a part of macOS.
 
 ## Certificates
 

@@ -215,6 +215,7 @@ class Build
     %w[image tiffio.h libtiff],
     %w[image webp/decode.h libwebp],
     %w[image webp/demux.h libwebpdemux],
+    %w[json jansson.h libjansson],
     %w[lcms lcms2.h liblcms2],
     %w[sqlite sqlite3.h libsqlite3],
     %w[treesit tree_sitter/api.h libtree-sitter],
@@ -284,7 +285,6 @@ class Build
     LibEmbedder.new(
       app,
       build_deps,
-      jansson_dir(@source_dir),
       relink_eln_files: options[:relink_eln]
     ).embed
     embed_privacy_usage_descriptions(app)
@@ -380,15 +380,6 @@ class Build
 
   def brew_dir
     @brew_dir ||= `brew --prefix`.chomp
-  end
-
-  # Returns the directory of Nix or Homebrew that Jansson can come from. It is
-  # nil if the source does not use Jansson, like Emacs 30 and later. All other
-  # libraries must come from our packages.
-  def jansson_dir(source)
-    return unless includes?(source, 'json', 'jansson.h')
-
-    use_nix? ? '/nix/store' : File.realpath(brew_dir)
   end
 
   def build_deps
@@ -679,22 +670,8 @@ class Build
 
   def env_PKG_CONFIG_PATH
     env = ENV.fetch('PKG_CONFIG_PATH', nil)&.split(File::PATH_SEPARATOR) || []
-    build_deps_path = File.join(build_deps.prefix, 'lib/pkgconfig')
 
-    return [build_deps_path, *env].uniq if use_nix?
-
-    @env_PKG_CONFIG_PATH = (
-      [
-        build_deps_path,
-        File.join(brew_dir, 'lib/pkgconfig'),
-        File.join(brew_dir, 'share/pkgconfig'),
-        File.join(
-          brew_dir,
-          'Homebrew/Library/Homebrew/os/mac/pkgconfig',
-          OS.version.to_s
-        )
-      ] + env
-    ).compact.reject(&:empty?).uniq
+    [File.join(build_deps.prefix, 'lib/pkgconfig'), *env].uniq
   end
 
   def env_PATH
@@ -853,25 +830,22 @@ class Build
   end
 
   # Fails if a dependency file of the compiler has a header that is not from our
-  # packages, or from Jansson if the source uses it. Also fails if it does not
-  # have one of ours that it needs. Then the feature is missing, because
-  # configure drops most features silently, or another copy was used. The files
-  # omit system headers, such as those that Nix adds with -isystem. So they do
-  # not show every other header, but LibEmbedder finds all other libraries.
+  # packages. Also fails if it does not have one of ours that it needs. Then the
+  # feature is missing, because configure drops most features silently, or
+  # another copy was used. The files omit system headers, such as those that Nix
+  # adds with -isystem. So they do not show every other header, but LibEmbedder
+  # finds all other libraries.
   def verify_headers(source)
     include_dir = File.join(build_deps.prefix, 'include')
     deps_dir = File.join(source, 'src', 'deps')
-    jansson = jansson_dir(source) ? %w[jansson.h jansson_config.h] : []
 
     Dir[File.join(deps_dir, '*.d')].each do |file|
       foreign = header_paths(file).find do |header|
-        !header.start_with?("#{include_dir}/") &&
-          !jansson.include?(File.basename(header))
+        !header.start_with?("#{include_dir}/")
       end
       next if foreign.nil?
 
-      fatal "#{file} has #{foreign}, which is not from #{include_dir}" \
-            "#{' or Jansson' if jansson.any?}"
+      fatal "#{file} has #{foreign}, which is not from #{include_dir}"
     end
 
     required_libraries(source).each do |unit, header, _library|
@@ -1729,16 +1703,13 @@ class LibEmbedder < AbstractEmbedder
   SYSTEM_DIRS = ['/usr/lib', '/System'].freeze
 
   attr_reader :build_deps
-  attr_reader :jansson_dir
   attr_reader :relink_eln_files
 
-  # All libraries must come from the prefix of build_deps. The exception is
-  # Jansson, which can come from jansson_dir unless that is nil.
-  def initialize(app, build_deps, jansson_dir, relink_eln_files: true)
+  # All libraries must come from the prefix of build_deps.
+  def initialize(app, build_deps, relink_eln_files: true)
     super(app)
 
     @build_deps = build_deps
-    @jansson_dir = jansson_dir
     @relink_eln_files = relink_eln_files
 
     # Real path of each library, by its file name in the application.
@@ -1846,21 +1817,15 @@ class LibEmbedder < AbstractEmbedder
       below?(library, dir)
     end
 
-    unless below?(library, build_deps.prefix) || jansson?(library)
+    unless below?(library, build_deps.prefix)
       fatal "#{consumer} is linked to #{library}, which is not from " \
-            "#{build_deps.prefix}" \
-            "#{" or Jansson from #{jansson_dir}" if jansson_dir}"
+            "#{build_deps.prefix}"
     end
     unless File.exist?(library)
       fatal "#{consumer} is linked to #{library}, which does not exist"
     end
 
     true
-  end
-
-  def jansson?(library)
-    jansson_dir && below?(library, jansson_dir) &&
-      File.basename(library).start_with?('libjansson.')
   end
 
   def below?(path, dir)
@@ -1870,12 +1835,9 @@ class LibEmbedder < AbstractEmbedder
   # Returns the file name of the library in the application.
   def add_library(source)
     name = File.basename(source)
-    other = @libraries[name]
-    if other.nil?
+    unless @libraries.key?(name)
       @libraries[name] = source
       plan_links(source)
-    elsif other != source
-      fatal "#{other} and #{source} have the same file name"
     end
     name
   end
@@ -2041,7 +2003,7 @@ class CLIOptions
 
       opts.on(
         '--[no-]use-nix',
-        'Use Nix instead of Homebrew to find dependencies ' \
+        'Use Nix instead of Homebrew to find build tools ' \
         '(default: enabled if IN_NIX_SHELL is set)'
       ) { |v| options[:use_nix] = v }
 

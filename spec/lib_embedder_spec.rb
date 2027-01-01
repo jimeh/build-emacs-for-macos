@@ -16,7 +16,6 @@ RSpec.describe LibEmbedder do
   let(:emacs) { File.join(app, 'Contents/MacOS/Emacs') }
   let(:frameworks) { File.join(app, 'Contents/Frameworks') }
   let(:resources) { File.join(app, 'Contents/Resources') }
-  let(:store) { File.join(tmp_dir, 'nix/store') }
   let(:build_rpath) { File.join(deps.prefix, 'lib') }
 
   let(:deps) do
@@ -46,16 +45,9 @@ RSpec.describe LibEmbedder do
     )
   end
 
-  # Nix installs files without write permission.
-  def nix_library(path, **options)
-    file = File.join(store, path)
-    write_macho(file, mode: 0o444, id: file, **options)
-  end
-
-  def embed(links, rpaths: [build_rpath, build_rpath], jansson_dir: nil,
-            **options)
+  def embed(links, rpaths: [build_rpath, build_rpath], **options)
     write_macho(emacs, links: links, rpaths: rpaths)
-    described_class.new(app, deps, jansson_dir, **options).embed
+    described_class.new(app, deps, **options).embed
   end
 
   def write_helper(name, **options)
@@ -88,63 +80,29 @@ RSpec.describe LibEmbedder do
       .to eq(['@loader_path'])
   end
 
-  it 'embeds Jansson from Nix or Homebrew if the source uses it' do
-    jansson = nix_library(
-      'jansson/lib/libjansson.4.14.0.dylib',
-      links: ['/usr/lib/libSystem.B.dylib']
-    )
-    # The install name can be a link to the file.
-    link = File.join(store, 'jansson/lib/libjansson.4.dylib')
-    File.symlink(File.basename(jansson), link)
-
-    embed([link, '@rpath/libz.1.dylib'], jansson_dir: store)
-
-    expect(embedded).to eq(%w[libjansson.4.14.0.dylib libz.1.dylib])
-    expect(MachO.open(emacs).linked_dylibs)
-      .to eq(['@rpath/libjansson.4.14.0.dylib', '@rpath/libz.1.dylib'])
-  end
-
-  it 'stops for Jansson if the source does not use it' do
-    jansson = nix_library('jansson/lib/libjansson.4.dylib')
-
-    expect { embed([jansson]) }.to raise_error(
-      Error, "#{emacs} is linked to #{jansson}, which is not from " \
-             "#{deps.prefix}"
-    )
-  end
-
-  it 'stops for any other library, also if Jansson is allowed' do
-    libraries = [
-      nix_library('glib/lib/libglib-2.0.0.dylib'),
-      # Another copy of a library of ours.
-      nix_library('zlib/lib/libz.1.dylib'),
-      write_macho(File.join(tmp_dir, 'local/lib/libjansson.4.dylib'))
-    ]
+  it 'stops for any library that is not ours' do
+    libraries = %w[
+      nix/store/jansson/lib/libjansson.4.dylib
+      homebrew/lib/libglib-2.0.0.dylib
+      local/lib/libz.1.dylib
+    ].map { |file| write_macho(File.join(tmp_dir, file)) }
 
     libraries.each do |library|
-      expect { embed([library], jansson_dir: store) }.to raise_error(
+      expect { embed([library]) }.to raise_error(
         Error, "#{emacs} is linked to #{library}, which is not from " \
-               "#{deps.prefix} or Jansson from #{store}"
+               "#{deps.prefix}"
       )
     end
   end
 
-  it 'stops for a library that Jansson needs' do
-    iconv = nix_library('iconv/lib/libiconv.2.dylib')
-    jansson = nix_library('jansson/lib/libjansson.4.dylib', links: [iconv])
+  it 'stops if one of our libraries needs one that is not ours' do
+    library = File.join(build_rpath, 'libz.1.dylib')
+    other = '/opt/lib/libfoo.dylib'
+    write_macho(library, links: [other])
 
-    expect { embed([jansson], jansson_dir: store) }.to raise_error(
-      Error, /\A#{jansson} is linked to #{iconv}, which is not from /
-    )
-  end
-
-  it 'stops for two libraries with one file name' do
-    first, second = %w[a b].map do |dir|
-      nix_library("#{dir}/lib/libjansson.4.dylib")
-    end
-
-    expect { embed([first, second], jansson_dir: store) }.to raise_error(
-      Error, "#{first} and #{second} have the same file name"
+    expect { embed([library]) }.to raise_error(
+      Error, "#{library} is linked to #{other}, which is not from " \
+             "#{deps.prefix}"
     )
   end
 

@@ -79,7 +79,6 @@ RSpec.describe 'Build environment' do
       ENV['PKG_CONFIG_PATH'] = '/inherited/pkgconfig'
       ENV['NIX_CFLAGS_COMPILE'] = '-isystem /nix/include'
       ENV['NIX_LDFLAGS'] = '-L/nix/lib'
-      allow(OS).to receive(:version).and_return('14')
 
       with_build_environment(use_nix: use_nix) do |build, _dir, sdk_lib_dir|
         File.write(File.join(sdk_lib_dir, 'libncurses.tbd'), '')
@@ -94,9 +93,8 @@ RSpec.describe 'Build environment' do
           "-L#{deps.prefix}/lib -Wl,-rpath,#{deps.prefix}/lib -L/inherited/lib"
         )
         expect(env['LIBRARY_PATH']).to start_with('/inherited')
-        expect(env['PKG_CONFIG_PATH']).to start_with(
-          "#{deps.prefix}/lib/pkgconfig:"
-        )
+        expect(env['PKG_CONFIG_PATH'])
+          .to eq("#{deps.prefix}/lib/pkgconfig:/inherited/pkgconfig")
         expect(env['LDFLAGS'].end_with?('-L/nix/lib')).to be(use_nix)
       end
     end
@@ -289,40 +287,31 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    [true, false].product([true, false]).each do |use_nix, jansson|
-      it 'checks Emacs, and embeds Jansson only if the source uses it, with ' \
-         "use_nix: #{use_nix} and jansson: #{jansson}" do
-        lock_series('0.25.10')
-        json = jansson ? '#include <jansson.h>' : ''
+    it 'checks Emacs before it embeds our libraries' do
+      lock_series('0.25.10')
 
-        Dir.mktmpdir('build-order-test') do |root_dir|
-          brew_dir = File.join(root_dir, 'brew')
-          FileUtils.mkdir(brew_dir)
-          write_tarball(root_dir, '29.4', 'src/json.c' => json)
-          build = new_build(root_dir)
-          build.options.merge!(use_nix: use_nix, native_comp: false)
-          allow(build).to receive_messages(
-            autogen: nil, compile_source: 'Emacs.app', brew_dir: brew_dir,
-            create_build_dir: %w[out out/Emacs.app], handle_native_lisp: nil,
-            verify_headers: nil, verify_links: nil
-          )
-          [CLIHelperEmbedder, CSourcesEmbedder].each do |embedder|
-            allow(embedder).to receive(:new)
-              .and_return(instance_double(embedder, embed: nil))
-          end
-          allow(LibEmbedder).to receive(:new).and_raise('embed')
-
-          expect { build.build }.to raise_error('embed')
-          dir = use_nix ? '/nix/store' : File.realpath(brew_dir)
-          expect(LibEmbedder).to have_received(:new).with(
-            'out/Emacs.app', an_instance_of(BuildDeps), (dir if jansson),
-            anything
-          )
-          expect(build).to have_received(:verify_headers)
-            .with(build.source_dir)
-          expect(build).to have_received(:verify_links)
-            .with('Emacs.app', build.source_dir)
+      Dir.mktmpdir('build-order-test') do |root_dir|
+        write_tarball(root_dir, '29.4')
+        build = new_build(root_dir)
+        build.options[:native_comp] = false
+        allow(build).to receive_messages(
+          autogen: nil, compile_source: 'Emacs.app',
+          create_build_dir: %w[out out/Emacs.app], handle_native_lisp: nil,
+          verify_headers: nil, verify_links: nil
+        )
+        [CLIHelperEmbedder, CSourcesEmbedder].each do |embedder|
+          allow(embedder).to receive(:new)
+            .and_return(instance_double(embedder, embed: nil))
         end
+        allow(LibEmbedder).to receive(:new).and_raise('embed')
+
+        expect { build.build }.to raise_error('embed')
+        expect(LibEmbedder).to have_received(:new)
+          .with('out/Emacs.app', an_instance_of(BuildDeps), anything)
+        expect(build).to have_received(:verify_headers)
+          .with(build.source_dir)
+        expect(build).to have_received(:verify_links)
+          .with('Emacs.app', build.source_dir)
       end
     end
 
@@ -395,12 +384,13 @@ RSpec.describe 'Build environment' do
         tree_sitter/api.h libxml2/libxml/tree.h dbus-1.0/dbus/dbus.h
         gnutls/gnutls.h librsvg-2.0/librsvg/rsvg.h
         gdk-pixbuf-2.0/gdk-pixbuf/gdk-pixbuf.h glib-2.0/glib.h
-        glib-2.0/glibconfig.h
+        glib-2.0/glibconfig.h jansson.h
       ]
+      links = [*own_links, '@rpath/libjansson.4.dylib']
       lock(
         publish(
           'all', '1.0',
-          libraries: own_links.map { |link| { file: File.basename(link) } },
+          libraries: links.map { |link| { file: File.basename(link) } },
           files: headers.map { |header| ["include/#{header}", ''] }.to_h
         )
       )
@@ -524,20 +514,35 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    it 'accepts only the headers of Jansson if the source uses it' do
-      jansson = %w[jansson.h jansson_config.h]
-                .map { |file| "/opt/homebrew/opt/jansson/include/#{file}" }
-      own_headers['json'] = jansson
+    context 'with Emacs 29, which uses Jansson' do
+      let(:emacs_version) { 29 }
+      let(:jansson) { "#{deps.prefix}/include/jansson.h" }
 
-      expect { verify_headers }
-        .to raise_error(Error, %r{/json\.d has #{jansson[0]}, which is not})
+      before { includes['json.c'] = ['<jansson.h>'] }
 
-      includes['json.c'] = ['<jansson.h>']
-      expect { verify_headers }.not_to raise_error
+      it 'accepts ours' do
+        own_headers['json'] = [jansson]
 
-      own_headers['json'] = ['/opt/homebrew/include/other.h']
-      expect { verify_headers }
-        .to raise_error(Error, %r{/other\.h, which .*/include or Jansson\z})
+        expect { verify_headers }.not_to raise_error
+        expect { verify_links([*own_links, '@rpath/libjansson.4.dylib']) }
+          .not_to raise_error
+      end
+
+      it 'rejects a missing or another Jansson' do
+        other = '/opt/jansson'
+
+        own_headers['json'] = []
+        expect { verify_headers }
+          .to raise_error(Error, /json\.d does not have jansson\.h from/)
+        expect { verify_links }
+          .to raise_error(Error, /libjansson\.4\.dylib, but json\.c needs it/)
+
+        own_headers['json'] = ["#{other}/include/jansson.h"]
+        expect { verify_headers }
+          .to raise_error(Error, %r{/json\.d has #{other}\S*, which is not})
+        expect { verify_links([*own_links, "#{other}/lib/libjansson.4.dylib"]) }
+          .to raise_error(Error, /is linked to #{other}\S* instead of /)
+      end
     end
 
     it 'needs nothing for SVG images if they are turned off' do
