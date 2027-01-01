@@ -1237,9 +1237,10 @@ class Build
     parse_source_major_version(configure_ac, sha)
   end
 
+  # Emacs 28 and older do not quote the arguments of AC_INIT with brackets.
   def parse_source_major_version(configure_ac, source)
     match = configure_ac.match(
-      /^AC_INIT\(\[GNU Emacs\],\s*\[(?<major>\d+)/
+      /^AC_INIT\(\[?GNU Emacs\]?,\s*\[?(?<major>\d+)/
     )
     fatal "Failed to detect Emacs version from: #{source}" if match.nil?
 
