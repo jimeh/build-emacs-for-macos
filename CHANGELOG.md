@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.1](https://github.com/jimeh/build-emacs-for-macos/compare/v0.7.0...v0.7.1) (2027-01-01)
+
+
+### Features
+
+* build Emacs with GnuTLS and D-Bus from emacs-build-deps ([#168](https://github.com/jimeh/build-emacs-for-macos/issues/168)) ([c49800e](https://github.com/jimeh/build-emacs-for-macos/commit/c49800e0bbed5b423393fbb5ff584e3fb14e0f6b))
+* build Emacs with image and data libraries from emacs-build-deps ([#166](https://github.com/jimeh/build-emacs-for-macos/issues/166)) ([db841e1](https://github.com/jimeh/build-emacs-for-macos/commit/db841e1cb1fadf1b43cce49e3f31c4c7d9999351))
+* retry temporary Apple failures when signing and notarizing ([#170](https://github.com/jimeh/build-emacs-for-macos/issues/170)) ([cea42a5](https://github.com/jimeh/build-emacs-for-macos/commit/cea42a5cbbc15d76768ea380b4e8872272dc7687))
+
+
+### Bug Fixes
+
+* build Emacs 28 and older again ([#169](https://github.com/jimeh/build-emacs-for-macos/issues/169)) ([dbe23f4](https://github.com/jimeh/build-emacs-for-macos/commit/dbe23f4c696a9baa3aae2c9913b8a905bcbd7327))
+
 ## [0.7.0](https://github.com/jimeh/build-emacs-for-macos/compare/v0.6.65...v0.7.0) (2026-12-31)
 
 
