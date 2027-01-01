@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2](https://github.com/jimeh/build-emacs-for-macos/compare/v0.7.1...v0.7.2) (2027-01-01)
+
+
+### Features
+
+* build Emacs 27 to 29 with Jansson from emacs-build-deps ([#173](https://github.com/jimeh/build-emacs-for-macos/issues/173)) ([8b01a0f](https://github.com/jimeh/build-emacs-for-macos/commit/8b01a0f2e428667e7f02a2f82842c62345ec4ff3))
+* build Emacs with librsvg from emacs-build-deps ([#171](https://github.com/jimeh/build-emacs-for-macos/issues/171)) ([4050c8d](https://github.com/jimeh/build-emacs-for-macos/commit/4050c8d0af2ab305833c5216eba210f113184244))
+
 ## [0.7.1](https://github.com/jimeh/build-emacs-for-macos/compare/v0.7.0...v0.7.1) (2027-01-01)
 
 
