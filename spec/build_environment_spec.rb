@@ -307,7 +307,8 @@ RSpec.describe 'Build environment' do
     let(:includes) do
       {
         'bignum.h' => ['<gmp.h>'], 'comp.c' => ['<libgccjit.h>'],
-        'decompress.c' => ['<zlib.h>'],
+        'dbusbind.c' => ['<dbus/dbus.h>'], 'decompress.c' => ['<zlib.h>'],
+        'gnutls.h' => ['<gnutls/gnutls.h>'],
         'image.c' => ['<gif_lib.h>', '<jpeglib.h>', '<png.h>', '<tiffio.h>',
                       '"webp/decode.h"', '"webp/demux.h"'],
         'lcms.c' => ['<lcms2.h>'], 'sqlite.c' => ['<sqlite3.h>'],
@@ -318,7 +319,8 @@ RSpec.describe 'Build environment' do
     let(:own_headers) do
       {
         'bignum' => %w[gmp.h], 'comp' => %w[libgccjit.h],
-        'decompress' => %w[zlib.h],
+        'dbusbind' => %w[dbus-1.0/dbus/dbus.h], 'decompress' => %w[zlib.h],
+        'gnutls' => %w[gnutls/gnutls.h],
         'image' => %w[gif_lib.h jpeglib.h libpng16/png.h tiffio.h
                       webp/decode.h webp/demux.h],
         'lcms' => %w[lcms2.h], 'sqlite' => %w[sqlite3.h],
@@ -332,7 +334,8 @@ RSpec.describe 'Build environment' do
     let(:own_links) do
       %w[libgmp.10 libgccjit.0 libz.1 libgif.7 libjpeg.62 libpng16.16 libtiff.6
          libwebp.7 libwebpdemux.2 liblcms2.2 libsqlite3.0 libtree-sitter.0.27
-         libxml2.16].map { |name| "@rpath/#{name}.dylib" }
+         libxml2.16 libdbus-1.3 libgnutls.30]
+        .map { |name| "@rpath/#{name}.dylib" }
     end
 
     let(:rsvg) { '/usr/local/lib/librsvg-2.2.dylib' }
@@ -342,7 +345,8 @@ RSpec.describe 'Build environment' do
       headers = %w[
         gmp.h libgccjit.h zlib.h gif_lib.h jpeglib.h png.h libpng16/png.h
         tiffio.h webp/decode.h webp/demux.h lcms2.h sqlite3.h
-        tree_sitter/api.h libxml2/libxml/tree.h
+        tree_sitter/api.h libxml2/libxml/tree.h dbus-1.0/dbus/dbus.h
+        gnutls/gnutls.h
       ]
       lock(
         publish(
@@ -478,7 +482,8 @@ RSpec.describe 'Build environment' do
       expect { verify_links }.not_to raise_error
     end
 
-    { native_comp: %w[comp gccjit], tree_sitter: %w[treesit tree-sitter] }
+    { dbus: %w[dbusbind dbus], native_comp: %w[comp gccjit],
+      tree_sitter: %w[treesit tree-sitter] }
       .each do |option, (unit, library)|
         it "does not need what #{option}: false turns off" do
           # The compiler gets the file, but the header is not included.

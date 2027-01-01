@@ -52,8 +52,8 @@ Required with both Nix and Homebrew approaches:
 
 - [Xcode](https://apps.apple.com/gb/app/xcode/id497799835?mt=12)
 
-The build script downloads libgccjit, Tree-sitter, SQLite, and the image and
-data libraries of Emacs itself, with both approaches. See
+The build script downloads libgccjit, Tree-sitter, SQLite, GnuTLS, D-Bus, and the
+image and data libraries of Emacs itself, with both approaches. See
 [Build dependencies](#build-dependencies).
 
 ### Nix
@@ -231,12 +231,15 @@ Every build uses these packages from
 - giflib, libjpeg-turbo, libpng, libtiff, and libwebp for images, and Little CMS
   (lcms2) for colors
 - libxml2, SQLite, Tree-sitter, and zlib
+- GnuTLS for HTTPS and other encrypted connections
+- libdbus for D-Bus
 - libgccjit for native-compilation
-- the libraries that these need: GMP, MPFR, MPC, LERC, libdeflate, xz, and zstd
+- the libraries that these need: GMP, MPFR, MPC, LERC, libdeflate, xz, zstd,
+  Nettle, libtasn1, libunistring, libidn2, and p11-kit
 
 The build installs all of them, also with options such as `--no-native-comp` or
-`--no-tree-sitter`. Nix or Homebrew supply all other libraries, such as librsvg,
-GnuTLS, and D-Bus.
+`--no-tree-sitter`. Nix or Homebrew supply librsvg and the libraries that it
+needs, and Jansson, which only Emacs 29 and older use.
 
 `build-deps.lock.json` has the exact release of each package, and the SHA-256
 digests of its manifest and of its archive for each architecture. The build
@@ -279,6 +282,50 @@ The build stops in these cases:
 
 If a library from Nix or Homebrew needs another ABI version than ours, the
 application has both. An example is the libxml2 of librsvg with Nix.
+
+## Certificates
+
+Emacs always trusts the certificate authorities in `/etc/ssl/cert.pem`, which is
+a part of macOS. It does not read the keychain, `NIX_SSL_CERT_FILE`, or the
+certificates of Homebrew. If you need another authority, such as that of your
+company, export its certificate as a `.pem` file, and add this to your Emacs
+configuration:
+
+```elisp
+(with-eval-after-load 'gnutls
+  (add-to-list 'gnutls-trustfiles "/path/to/company-ca.pem"))
+```
+
+`gnutls-trustfiles` cannot limit trust to your own authorities. Emacs trusts
+those in `/etc/ssl/cert.pem` even if you remove that file from the list.
+
+## D-Bus
+
+macOS has no D-Bus service, and Emacs.app does not bring one. The one of Homebrew
+works: `brew install dbus`, then `brew services start dbus`. Emacs only connects
+to the session bus if `DBUS_SESSION_BUS_ADDRESS` is set. You can set it at the
+top of your Emacs configuration, before any package loads `dbus`:
+
+```elisp
+(unless (getenv "DBUS_SESSION_BUS_ADDRESS")
+  (setenv "DBUS_SESSION_BUS_ADDRESS"
+          "launchd:env=DBUS_LAUNCHD_SESSION_BUS_SOCKET"))
+```
+
+Emacs 28 and older ignore this. For them, set the variable before Emacs starts.
+
+Emacs looks for a system bus in `/var/run/dbus/system_bus_socket`. If you run
+the one of Homebrew, set `DBUS_SYSTEM_BUS_ADDRESS` before Emacs starts, because
+its socket is in the directory of Homebrew:
+
+```bash
+launchctl setenv DBUS_SYSTEM_BUS_ADDRESS \
+  "unix:path=$(brew --prefix)/var/run/dbus/system_bus_socket"
+```
+
+`launchctl setenv` sets a variable for all applications that you open after it,
+until you log out. Applications that you open from Finder or the Dock do not see
+the variables of your shell.
 
 ## Use Emacs.app as `emacs` CLI Tool
 
