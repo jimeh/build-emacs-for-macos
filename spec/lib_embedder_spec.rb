@@ -55,10 +55,9 @@ RSpec.describe LibEmbedder do
     write_macho(file, mode: 0o444, id: File.join(store, id), **options)
   end
 
-  def embed(links, extra_libs: [], rpaths: [build_rpath, build_rpath],
-            **options)
+  def embed(links, rpaths: [build_rpath, build_rpath], **options)
     write_macho(emacs, links: links, rpaths: rpaths)
-    described_class.new(app, deps, store, extra_libs, **options).embed
+    described_class.new(app, deps, store, **options).embed
   end
 
   def write_helper(name, **options)
@@ -130,16 +129,6 @@ RSpec.describe LibEmbedder do
     expect(links_of('libglib.dylib')).to eq(['@rpath/libiconv.2-2.dylib'])
     expect(MachO.open(File.join(frameworks, 'libiconv.2-2.dylib')).dylib_id)
       .to eq('@rpath/libiconv.2-2.dylib')
-  end
-
-  it 'embeds extra libraries once, also if something links them' do
-    expat = nix_library('expat/lib/libexpat.1.11.dylib')
-    link = File.join(store, 'expat/lib/libexpat.1.dylib')
-    File.symlink(expat, link)
-
-    embed([expat], extra_libs: [link])
-
-    expect(embedded).to eq(['libexpat.1.11.dylib'])
   end
 
   it 'stops if another library has the file name of ours' do

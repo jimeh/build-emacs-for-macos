@@ -207,7 +207,9 @@ class Build
   REQUIRED_LIBRARIES = [
     %w[bignum gmp.h libgmp],
     %w[comp libgccjit.h libgccjit],
+    %w[dbusbind dbus/dbus.h libdbus-1],
     %w[decompress zlib.h libz],
+    %w[gnutls gnutls/gnutls.h libgnutls],
     %w[image gif_lib.h libgif],
     %w[image jpeglib.h libjpeg],
     %w[image png.h libpng16],
@@ -275,7 +277,6 @@ class Build
       app,
       build_deps,
       use_nix? ? '/nix/store' : File.realpath(brew_dir),
-      extra_libs,
       relink_eln_files: options[:relink_eln]
     ).embed
     embed_privacy_usage_descriptions(app)
@@ -395,15 +396,6 @@ class Build
     build_deps.install
   rescue BuildDeps::Error => e
     fatal e.message
-  end
-
-  def extra_libs
-    return [] if use_nix?
-
-    [
-      File.join(brew_dir, 'opt/expat/lib/libexpat.1.dylib'),
-      File.join(brew_dir, 'opt/libiconv/lib/libiconv.2.dylib')
-    ]
   end
 
   def download_tarball(sha)
@@ -679,7 +671,6 @@ class Build
         build_deps_path,
         File.join(brew_dir, 'lib/pkgconfig'),
         File.join(brew_dir, 'share/pkgconfig'),
-        File.join(brew_dir, 'opt/expat/lib/pkgconfig'),
         File.join(brew_dir, 'opt/ncurses/lib/pkgconfig'),
         File.join(
           brew_dir,
@@ -825,6 +816,7 @@ class Build
   def required_libraries(source)
     REQUIRED_LIBRARIES.select do |unit, header, _library|
       next if unit == 'comp' && !options[:native_comp]
+      next if unit == 'dbusbind' && options[:dbus] == false
       if unit == 'treesit' && !(options[:tree_sitter] && supports_tree_sitter?)
         next
       end
@@ -1714,19 +1706,15 @@ class LibEmbedder < AbstractEmbedder
 
   attr_reader :build_deps
   attr_reader :lib_sources
-  attr_reader :extra_libs
   attr_reader :relink_eln_files
 
   # Libraries can come from the prefix of build_deps and from source, which is
   # the directory of Nix or Homebrew.
-  def initialize(
-    app, build_deps, source, extra_libs = [], relink_eln_files: true
-  )
+  def initialize(app, build_deps, source, relink_eln_files: true)
     super(app)
 
     @build_deps = build_deps
     @lib_sources = [build_deps.prefix, source]
-    @extra_libs = extra_libs
     @relink_eln_files = relink_eln_files
 
     # File name in the application of each library, by its real path.
@@ -1746,7 +1734,6 @@ class LibEmbedder < AbstractEmbedder
     end
 
     files.each { |file| plan_links(file) }
-    extra_libs.each { |lib| add_library(prefer_own(File.realpath(lib))) }
 
     copy_libraries
     files.each { |file| relink(file) }

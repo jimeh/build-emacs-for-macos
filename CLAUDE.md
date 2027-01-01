@@ -12,9 +12,9 @@ macOS Emacs building system with Ruby and Go components:
 - **Go CLI tool** (`emacs-builder`): Packaging, signing, notarization, and
   release management
 - **Dual dependency management**: Nix (preferred) or Homebrew
-- **Own packages**: libgccjit, Tree-sitter, SQLite, and the image and data
-  libraries of Emacs always come from `jimeh/emacs-build-deps`, pinned in
-  `build-deps.lock.json`
+- **Own packages**: libgccjit, Tree-sitter, SQLite, GnuTLS, D-Bus, and the image
+  and data libraries of Emacs always come from `jimeh/emacs-build-deps`, pinned
+  in `build-deps.lock.json`
 
 ## Common Commands
 

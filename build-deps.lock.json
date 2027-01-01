@@ -1,5 +1,13 @@
 {
   "packages": {
+    "dbus": {
+      "tag": "dbus-1.16.6-r1",
+      "manifest": "8729077c877321c1c7896b8683b12cf3645b371eef0f16a9b2638c4c3a71b5a3",
+      "archives": {
+        "macos-arm64": "99523095f712f59b6e0aa159ef86398e74140fffb6622df68714442f91e02b88",
+        "macos-x86_64": "98aa3a7ef7654c71709921b235e30b78dafd647635493908082d6b32e2a4b36c"
+      }
+    },
     "giflib": {
       "tag": "giflib-6.1.3-r1",
       "manifest": "998f652ef29627c0e178d85101fd09bd9698cffeca42c0c75009e6efa34a0e15",
@@ -14,6 +22,14 @@
       "archives": {
         "macos-arm64": "ce6c0a8410fe1759ebe4117dd2165e54ff95de2187dc5bdb6247f0bbda79a2d6",
         "macos-x86_64": "0b30198787a512f8f6e28edda147d5c733b7ed49a97631a280b208daa37dfaf9"
+      }
+    },
+    "gnutls": {
+      "tag": "gnutls-3.8.14-r1",
+      "manifest": "5d6b39cdf2846247b89bed6deeeb7af0a419e127efe9dbc9db05b1c9068f35f4",
+      "archives": {
+        "macos-arm64": "7f6505f923409b1fdd4337149cb1e3ebdbee827b9e19eeaba3b54b4f68c5f352",
+        "macos-x86_64": "d01d9c3e616f0f1d4dd33fb2d0a4b047ed3ce5daec518809c063697552f368bf"
       }
     },
     "lcms2": {
@@ -48,6 +64,14 @@
         "macos-x86_64": "0bfb1613d48d2c235acfcaf199451038ea2446ef4ee09789e2411a79648f1f24"
       }
     },
+    "libidn2": {
+      "tag": "libidn2-2.3.8-r1",
+      "manifest": "2da07f7648bf4a6119138d750e38539ed72fa02ea14007a02e9e3f14f0881213",
+      "archives": {
+        "macos-arm64": "c7c7ddfd9fd8737fb1688c734e00d53c6a5861b40701d2a90d14ddd9456ad128",
+        "macos-x86_64": "d476ae5a469d8dbd21414359e7143eee28da074eed31d687a823873a41e243ae"
+      }
+    },
     "libjpeg-turbo": {
       "tag": "libjpeg-turbo-3.2.2-r1",
       "manifest": "4a9f1c014e2f5489955dc4852f04967920e860f246d5cf9cc57f3aa2ba3574e0",
@@ -64,12 +88,28 @@
         "macos-x86_64": "083e7b1e3c63f625693a3f79dabeeacf61bb34daf5865e3faf7381704b981644"
       }
     },
+    "libtasn1": {
+      "tag": "libtasn1-4.21.0-r1",
+      "manifest": "9ff821e77b01bbc497c2217e553aa1a679caa3a49f3cf2b0893b22c1cde30347",
+      "archives": {
+        "macos-arm64": "9ea54eb089efd45def35631b474fb888dec36050c8814e5ead1a0ef9c99f620f",
+        "macos-x86_64": "0764aedc0aa95d9c5cecff44a95d6c4f55577c41705cddff9148530a77a9dcc1"
+      }
+    },
     "libtiff": {
       "tag": "libtiff-4.7.2-r1",
       "manifest": "cec8ffc682c845a14291d000a5fb4fdc4f8f0a73d7a9fec81f23d35cecd3bf56",
       "archives": {
         "macos-arm64": "00f1e4137e71f31cdb91b95188d877087dec53f1a6b98c8b93dc0b46011912a3",
         "macos-x86_64": "51aff6f0610dcfbdb3ad9cc4abce9ec1f6e54c2b844eaf76572abb8dcb4e66d4"
+      }
+    },
+    "libunistring": {
+      "tag": "libunistring-1.5-r1",
+      "manifest": "711b29d06b65a24364653848392431ac42346b2e00d1abd0b59af5a340ab4ac5",
+      "archives": {
+        "macos-arm64": "00401ed49529ee538294da5a07dc6ab80095f6d2059af8e2040a488eb766cf01",
+        "macos-x86_64": "65fcdce34d33018ff5a36ffbc191cbdfccb57d181191c87bccaf940875d0bddc"
       }
     },
     "libwebp": {
@@ -102,6 +142,22 @@
       "archives": {
         "macos-arm64": "757d1e409aae538eb42811d215b61138a75edb167f4dfc94430ef8676ddfb631",
         "macos-x86_64": "98c34212f53e8cb29306c7c6f3148757e27ef2ae7687901c75020624dd2d6787"
+      }
+    },
+    "nettle": {
+      "tag": "nettle-4.0-r1",
+      "manifest": "8ec0bd568c7ddb26f0ca02f7753d6aebd5cf7c279796af474681c15e50803fd4",
+      "archives": {
+        "macos-arm64": "281dd173a5df5923825a1823bf8c1cd058ed1fc9f9b3286226c4b77b42ea7cec",
+        "macos-x86_64": "1d4b3efa257758e8aa109e0313a96feb10145df60a4611bfe9ce730ea7802ace"
+      }
+    },
+    "p11-kit": {
+      "tag": "p11-kit-0.26.6-r1",
+      "manifest": "c0d7f5bb35a8d06016cbb1786ef72fd46e34ff5891072f1ec305427eef742038",
+      "archives": {
+        "macos-arm64": "f729d3d6c23bdaddb5a88a2e57b8b7d5f59e69ba94131ea5ff1f4e8e3bf75f25",
+        "macos-x86_64": "eeaff53ca2a523c4776b77700c4ba65f290fe53a1b66cbaab2dceb2e9d5a3c15"
       }
     },
     "sqlite": {

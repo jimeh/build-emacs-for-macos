@@ -48,8 +48,6 @@
               coreutils
               curl
               darwin.DarwinTools # sw_vers
-              dbus
-              expat
               findutils
               gettext
               git
@@ -57,17 +55,11 @@
               gnupatch
               gnused
               gnutar
-              gnutls
               harfbuzz
               jansson
               jq
-              libffi
-              libiconv
               librsvg
-              libtasn1
-              libunistring
               mailutils
-              nettle
               pkg-config
               python313Packages.dmgbuild
               rsync
