@@ -817,6 +817,9 @@ class Build
     REQUIRED_LIBRARIES.select do |unit, header, _library|
       next if unit == 'comp' && !options[:native_comp]
       next if unit == 'dbusbind' && options[:dbus] == false
+      # The configure script of Emacs 27 and older ignores most of our image
+      # libraries on macOS, and Cocoa reads these formats instead.
+      next if unit == 'image' && effective_version < 28
       if unit == 'treesit' && !(options[:tree_sitter] && supports_tree_sitter?)
         next
       end
@@ -1237,9 +1240,10 @@ class Build
     parse_source_major_version(configure_ac, sha)
   end
 
+  # Emacs 28 and older do not quote the arguments of AC_INIT with brackets.
   def parse_source_major_version(configure_ac, source)
     match = configure_ac.match(
-      /^AC_INIT\(\[GNU Emacs\],\s*\[(?<major>\d+)/
+      /^AC_INIT\((?:\[GNU Emacs\]|GNU Emacs),\s*\[?(?<major>\d+)/
     )
     fatal "Failed to detect Emacs version from: #{source}" if match.nil?
 

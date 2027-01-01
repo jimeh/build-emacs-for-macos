@@ -339,6 +339,7 @@ RSpec.describe 'Build environment' do
     end
 
     let(:rsvg) { '/usr/local/lib/librsvg-2.2.dylib' }
+    let(:emacs_version) { 32 }
 
     # One package with all libraries and headers.
     let(:deps) do
@@ -364,6 +365,7 @@ RSpec.describe 'Build environment' do
         build.instance_variable_set(
           :@configure_help, "  --with-tree-sitter   text\n"
         )
+        build.instance_variable_set(:@effective_version, emacs_version)
         FileUtils.mkdir_p(File.join(root_dir, 'src/deps'))
         includes.each do |file, headers|
           lines = headers.map { |header| "# include #{header}\n" }
@@ -480,6 +482,42 @@ RSpec.describe 'Build environment' do
 
       expect { verify_headers }.not_to raise_error
       expect { verify_links }.not_to raise_error
+    end
+
+    context 'without our image libraries' do
+      before do
+        own_headers['image'] = []
+        own_links.reject! { |link| link.match?(/gif|jpeg|png|tiff|webp/) }
+      end
+
+      context 'with Emacs 27, which reads images with Cocoa' do
+        let(:emacs_version) { 27 }
+
+        it 'accepts the build' do
+          expect { verify_headers }.not_to raise_error
+          expect { verify_links }.not_to raise_error
+        end
+
+        it 'still needs the other libraries, and librsvg' do
+          own_headers.delete('decompress')
+          libz = own_links.grep(/libz/)
+
+          expect { verify_headers }.to raise_error(Error, /decompress\.d does/)
+          expect { verify_links([*own_links, rsvg] - libz) }
+            .to raise_error(Error, /decompress\.c needs it/)
+          expect { verify_links(own_links) }
+            .to raise_error(Error, /not linked to librsvg/)
+        end
+      end
+
+      context 'with Emacs 28' do
+        let(:emacs_version) { 28 }
+
+        it 'rejects the build' do
+          expect { verify_headers }.to raise_error(Error, /image\.d does not/)
+          expect { verify_links }.to raise_error(Error, /image\.c needs it/)
+        end
+      end
     end
 
     { dbus: %w[dbusbind dbus], native_comp: %w[comp gccjit],
