@@ -7,8 +7,9 @@ RSpec.describe BuildDeps do
   include BuildDepsHelper
 
   let!(:zlib) do
-    publish('zlib', '1.4', libraries: [{ file: 'libz.1.dylib' }],
-                           files: { 'lib/libz.1.dylib' => 'zlib' })
+    publish('zlib', '1.4',
+            libraries: [{ file: 'libz.1.dylib', symbols: ['_inflate'] }],
+            files: { 'lib/libz.1.dylib' => 'zlib' })
   end
   let!(:gmp) { publish('gmp', '6.3.0') }
 
@@ -37,7 +38,8 @@ RSpec.describe BuildDeps do
           package: 'zlib',
           path: File.join(deps.prefix, 'lib/libz.1.dylib'),
           install_name: '@rpath/libz.1.dylib',
-          compatibility_version: '1.0.0'
+          compatibility_version: '1.0.0',
+          symbols: ['_inflate']
         }]
       )
     end
@@ -155,6 +157,48 @@ RSpec.describe BuildDeps do
     end
   end
 
+  describe 'a package with several series' do
+    let(:old) { publish('tree-sitter', '0.25.10') }
+    let(:new) { publish('tree-sitter', '0.27.3') }
+
+    before { lock(old, new, zlib) }
+
+    { '0.25' => '0.25.10', '0.27' => '0.27.3' }.each do |series, version|
+      it "uses only the release of series #{series}" do
+        deps = build_deps(series: { 'tree-sitter' => series })
+        deps.install
+
+        expect(deps.tags)
+          .to eq(["tree-sitter-#{version}-r1", 'zlib-1.4-r1'])
+        expect(downloads.grep(/tree-sitter/))
+          .to all(include("/tree-sitter-#{version}-r1/"))
+        expect(File.read(File.join(deps.prefix, 'share/tree-sitter')))
+          .to eq('macos-arm64')
+      end
+    end
+
+    it 'has a prefix that the other series does not change' do
+      first, other = %w[0.25 0.27].map do |series|
+        build_deps(series: { 'tree-sitter' => series }).prefix
+      end
+      expect(first).not_to eq(other)
+
+      lock(old, publish('tree-sitter', '0.27.4'), zlib)
+      expect(build_deps(series: { 'tree-sitter' => '0.25' }).prefix)
+        .to eq(first)
+      expect(build_deps(series: { 'tree-sitter' => '0.27' }).prefix)
+        .not_to eq(other)
+    end
+
+    it 'stops if the series is not locked' do
+      lock(old, zlib)
+
+      expect { build_deps(series: { 'tree-sitter' => '0.27' }) }.to raise_error(
+        BuildDeps::Error, 'The lockfile does not have tree-sitter@0.27'
+      )
+    end
+  end
+
   describe '#prefix' do
     it 'depends on the platform and the locked files' do
       first = build_deps.prefix
@@ -242,6 +286,20 @@ RSpec.describe BuildDeps do
         .to eq(['zlib-1.4-r1: has no archive for macos-ppc'])
     end
 
+    it 'rejects several releases of a package only if another one needs it' do
+      other = publish('zlib', '1.5')
+      user = publish('user', '1.0', dependencies: [dependency(zlib)])
+
+      expect(described_class.check_set([zlib, other], 'macos-arm64', '12.0'))
+        .to be_empty
+      expect(
+        described_class.check_set([zlib, user, other], 'macos-arm64', '12.0')
+      ).to eq(
+        ['user-1.0-r1: needs only one zlib, but the set has zlib-1.4-r1 and ' \
+         'zlib-1.5-r1']
+      )
+    end
+
     it 'rejects a missing library' do
       expect(check(version: '2.0', library: { file: 'libpng2.dylib' })).to eq(
         ['user-1.0-r1: libpng-2.0-r2 has no library @rpath/libpng.dylib']
@@ -276,8 +334,10 @@ RSpec.describe BuildDeps do
     packages = described_class.read_lock(described_class::LOCKFILE)
 
     expect(packages.keys).to eq(packages.keys.sort)
-    expect(packages).to include('libgccjit')
-    packages.each_value do |entry|
+    expect(packages)
+      .to include('libgccjit', 'tree-sitter@0.25', 'tree-sitter@0.27')
+    packages.each do |key, entry|
+      expect(described_class.lock_key(entry['tag'])).to eq(key)
       expect(entry['archives'].keys).to eq(BuildDepsHelper::PLATFORMS)
       expect([entry['manifest'], *entry['archives'].values])
         .to all(match(/\A\h{64}\z/))

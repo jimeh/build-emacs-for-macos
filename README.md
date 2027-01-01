@@ -52,8 +52,9 @@ Required with both Nix and Homebrew approaches:
 
 - [Xcode](https://apps.apple.com/gb/app/xcode/id497799835?mt=12)
 
-The build script downloads libgccjit, GMP, MPFR, MPC, and zlib itself, with both
-approaches. See [Build dependencies](#build-dependencies).
+The build script downloads libgccjit, Tree-sitter, SQLite, and the image and
+data libraries of Emacs itself, with both approaches. See
+[Build dependencies](#build-dependencies).
 
 ### Nix
 
@@ -128,22 +129,19 @@ builds compatible with macOS 12 or later. You can easily target later macOS
 SDKs. Versions 12 to 15 and 26 are available. For example, to target the macOS
 14 SDK, run `nix develop .#macos14`
 
-The build selects Tree-sitter 0.25.x for Emacs 29 and 30, and Tree-sitter
-0.27.x for Emacs 31 and later. Both versions are built with the pinned Nixpkgs
-25.05 Darwin toolchain so their bundled libraries remain compatible with
-macOS 12 and later.
-
 ### Homebrew
 
 Run `make bootstrap` to ensure all Ruby and Homebrew dependencies are installed.
-The Brewfile installs both `tree-sitter@0.25` and the current `tree-sitter`
-formula, and the build selects between them using the same Emacs version policy
-as Nix.
 
-The formulas `gcc`, `libgccjit`, `gmp`, and `zlib` are not needed. If they are
-installed, the build does not use them. It also hides `brew` and MacPorts from
-the configure script of Emacs, which would otherwise use the libgccjit of
-Homebrew.
+Formulas of the packages in [Build dependencies](#build-dependencies), such as
+`libgccjit`, `sqlite`, or `tree-sitter`, are not needed. If they are installed,
+Emacs does not use them. The build also hides `brew` and MacPorts from the
+configure script of Emacs, which would otherwise use the libgccjit of Homebrew.
+
+Homebrew libraries in the application, such as cairo, use our libpng instead of
+the one from Homebrew. The build stops if they need a newer libpng than ours,
+which means a higher compatibility version. This can happen after Homebrew
+updates libpng. Update our libpng then, or use Nix.
 
 ### Build Script
 
@@ -227,9 +225,18 @@ repository.
 
 ## Build Dependencies
 
-Every build uses zlib, GMP, MPFR, MPC, and libgccjit from
-[jimeh/emacs-build-deps](https://github.com/jimeh/emacs-build-deps), also with
-`--no-native-comp`. Nix or Homebrew supply all other libraries.
+Every build uses these packages from
+[jimeh/emacs-build-deps](https://github.com/jimeh/emacs-build-deps):
+
+- giflib, libjpeg-turbo, libpng, libtiff, and libwebp for images, and Little CMS
+  (lcms2) for colors
+- libxml2, SQLite, Tree-sitter, and zlib
+- libgccjit for native-compilation
+- the libraries that these need: GMP, MPFR, MPC, LERC, libdeflate, xz, and zstd
+
+The build installs all of them, also with options such as `--no-native-comp` or
+`--no-tree-sitter`. Nix or Homebrew supply all other libraries, such as librsvg,
+GnuTLS, and D-Bus.
 
 `build-deps.lock.json` has the exact release of each package, and the SHA-256
 digests of its manifest and of its archive for each architecture. The build
@@ -237,11 +244,20 @@ script downloads these files to `tarballs/build-deps`, compares them with the
 digests in every build, and unpacks them into a directory in `build-deps`. It
 stops if a digest is wrong or if the packages do not fit together.
 
+The file has two series of Tree-sitter, `tree-sitter@0.25` and
+`tree-sitter@0.27`. A build uses only one of them: 0.25 for Emacs 30 and older,
+and 0.27 for Emacs 31 and later.
+
 To update all packages to their newest releases, run:
 
 ```
 make update-build-deps
 ```
+
+This also updates both series of Tree-sitter, but never replaces one with a
+newer series. To support another series, add it to `SERIES` in
+`lib/build_deps.rb`, and select it in `tree_sitter_series` in
+`build-emacs-for-macos`.
 
 To lock specific releases, or to add a package, pass their tags:
 
@@ -250,8 +266,19 @@ make update-build-deps TAGS="zlib-1.4-r1 gmp-6.3.0-r1"
 ```
 
 After you add a package, remove it from `flake.nix` and from the `Brewfile`, and
-run `make flake.pkgs`. The build stops if Emacs still uses the headers or the
-library of another copy.
+run `make flake.pkgs`. If Emacs itself uses the package, add it to
+`REQUIRED_LIBRARIES` in `build-emacs-for-macos`.
+
+The build stops in these cases:
+
+- Emacs uses the headers or the library of another copy.
+- Emacs was built without a feature that needs one of these packages or librsvg,
+  and no option turned the feature off.
+- A library from Nix or Homebrew would use our copy of a library, but it needs a
+  higher compatibility version, or symbols that our copy does not have.
+
+If a library from Nix or Homebrew needs another ABI version than ours, the
+application has both. An example is the libxml2 of librsvg with Nix.
 
 ## Use Emacs.app as `emacs` CLI Tool
 

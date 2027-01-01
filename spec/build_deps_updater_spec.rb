@@ -58,6 +58,54 @@ RSpec.describe BuildDepsUpdater do
     )
   end
 
+  it 'locks the newest release within each series' do
+    lock(publish('tree-sitter', '0.25.9'), publish('tree-sitter', '0.27.3'))
+    publish('tree-sitter', '0.25.10')
+    stub_tags(
+      'tree-sitter-0.25.10-r1', 'tree-sitter-0.25.9-r1',
+      'tree-sitter-0.27.3-r1', 'tree-sitter-0.28.0-r1', 'tree-sitter-0.250-r1'
+    )
+
+    expect(updater.update).to eq(
+      ['tree-sitter@0.25: tree-sitter-0.25.9-r1 -> tree-sitter-0.25.10-r1']
+    )
+    expect(locked_tags).to eq(
+      'tree-sitter@0.25' => 'tree-sitter-0.25.10-r1',
+      'tree-sitter@0.27' => 'tree-sitter-0.27.3-r1'
+    )
+  end
+
+  it 'adds a release of each series, and replaces only its own series' do
+    lock(publish('zlib', '1.4'))
+    %w[0.25.10 0.27.3 0.27.4].each { |v| publish('tree-sitter', v) }
+
+    updater.update(%w[tree-sitter-0.27.3-r1 tree-sitter-0.25.10-r1])
+    updater.update(%w[tree-sitter-0.27.4-r1])
+
+    expect(locked_tags).to eq(
+      'tree-sitter@0.25' => 'tree-sitter-0.25.10-r1',
+      'tree-sitter@0.27' => 'tree-sitter-0.27.4-r1',
+      'zlib' => 'zlib-1.4-r1'
+    )
+  end
+
+  {
+    %w[tree-sitter-0.28.0-r1] =>
+      'tree-sitter-0.28.0-r1 is not in a supported series of tree-sitter: ' \
+      '0.25, 0.27',
+    %w[tree-sitter-0.27.3-r1 tree-sitter-0.27.4-r1] =>
+      'Only one release of tree-sitter@0.27 can be locked, not ' \
+      'tree-sitter-0.27.3-r1 and tree-sitter-0.27.4-r1',
+    %w[zlib-1.4-r1 zlib-1.4-r2] =>
+      'Only one release of zlib can be locked, not zlib-1.4-r1 and zlib-1.4-r2'
+  }.each do |tags, message|
+    it "rejects the tags #{tags.join(' and ')}" do
+      expect { updater.update(tags) }
+        .to raise_error(BuildDeps::Error, message)
+      expect(File.exist?(lockfile)).to be(false)
+    end
+  end
+
   it 'writes nothing if the packages do not fit on one platform' do
     lock(publish('zlib', '1.4'))
     before = File.read(lockfile)

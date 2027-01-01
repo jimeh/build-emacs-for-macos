@@ -13,8 +13,30 @@ class BuildDeps
 
   REPOSITORY = 'https://github.com/jimeh/emacs-build-deps'
   LOCKFILE = File.expand_path('../build-deps.lock.json', __dir__)
+  TAG =
+    /\A(?<name>\w[\w.+-]*)-(?<version>\d+(?:\.\d+)*)-r(?<revision>\d+)\z/.freeze
+
+  # Packages that the lockfile has in several versions, and the series of each
+  # that it can have. Their keys in the lockfile are like tree-sitter@0.25. The
+  # keys of all other packages are their names.
+  SERIES = { 'tree-sitter' => %w[0.25 0.27] }.freeze
 
   class << self
+    # Returns the key of a release in the lockfile. It is nil if the tag is not
+    # one of a release, or if SERIES does not have its series.
+    def lock_key(tag)
+      release = TAG.match(tag)
+      return if release.nil?
+
+      name = release[:name]
+      return name unless SERIES.key?(name)
+
+      series = SERIES[name].find do |number|
+        "#{release[:version]}.".start_with?("#{number}.")
+      end
+      "#{name}@#{series}" if series
+    end
+
     def read_lock(lockfile)
       JSON.parse(File.read(lockfile)).fetch('packages')
     end
@@ -42,9 +64,11 @@ class BuildDeps
       "#{REPOSITORY}/releases/download/#{tag}/#{file}"
     end
 
-    def read_manifest(file, name, tag)
+    def read_manifest(file, tag)
       manifest = JSON.parse(File.read(file))
-      expected = { 'schemaVersion' => 1, 'name' => name, 'tag' => tag }
+      expected = {
+        'schemaVersion' => 1, 'name' => TAG.match(tag)[:name], 'tag' => tag
+      }
       return manifest if manifest >= expected
 
       found = expected.keys.map { |key| "#{key} #{manifest[key].inspect}" }
@@ -55,7 +79,7 @@ class BuildDeps
     # rules are in docs/design.md of emacs-build-deps, under "Check a set of
     # releases".
     def check_set(manifests, platform, deployment_target)
-      set = manifests.map { |manifest| [manifest['name'], manifest] }.to_h
+      set = manifests.group_by { |manifest| manifest['name'] }
 
       manifests.flat_map do |manifest|
         check_package(manifest, set, platform, deployment_target)
@@ -77,7 +101,14 @@ class BuildDeps
       end
 
       build['dependencies'].each do |wanted|
-        found = set[wanted['name']]
+        found, *others = set[wanted['name']]
+        if others.any?
+          tags = [found, *others].map { |other| other['tag'] }.join(' and ')
+          problems << "needs only one #{wanted['name']}, but the set has " \
+                      "#{tags}"
+          next
+        end
+
         found_build = found && found['platforms'][platform]
         problems.concat(
           if found_build
@@ -152,16 +183,19 @@ class BuildDeps
 
   attr_reader :work_dir, :platform, :deployment_target
 
-  # The block runs a command, and raises an error if the command fails.
+  # Series has the wanted series of each package in SERIES, by name. The other
+  # locked series are ignored. The block runs a command, and raises an error if
+  # the command fails.
   def initialize(
-    work_dir, platform:, deployment_target:, lockfile: LOCKFILE, &runner
+    work_dir, platform:, deployment_target:, series:, lockfile: LOCKFILE,
+    &runner
   )
     raise ArgumentError, 'command runner is required' unless runner
 
     @work_dir = File.expand_path(work_dir)
     @platform = platform
     @deployment_target = deployment_target
-    @packages = self.class.read_lock(lockfile)
+    @packages = select_packages(self.class.read_lock(lockfile), series)
     @runner = runner
   end
 
@@ -182,10 +216,10 @@ class BuildDeps
   end
 
   def install
-    @manifests = @packages.map do |name, entry|
+    @manifests = @packages.values.map do |entry|
       tag = entry['tag']
       file = fetch(tag, 'manifest.json', entry['manifest'])
-      self.class.read_manifest(file, name, tag)
+      self.class.read_manifest(file, tag)
     end
 
     problems = self.class.check_set(@manifests, platform, deployment_target)
@@ -206,7 +240,8 @@ class BuildDeps
           package: manifest['name'],
           path: File.join(prefix, 'lib', library['file']),
           install_name: library['installName'],
-          compatibility_version: library['compatibilityVersion']
+          compatibility_version: library['compatibilityVersion'],
+          symbols: library['symbols']
         }
       end
     end
@@ -232,6 +267,16 @@ class BuildDeps
 
   private
 
+  def select_packages(packages, series)
+    wanted = series.map { |name, number| "#{name}@#{number}" }
+    missing = wanted - packages.keys
+    if missing.any?
+      raise Error, "The lockfile does not have #{missing.join(', ')}"
+    end
+
+    packages.select { |key, _entry| !key.include?('@') || wanted.include?(key) }
+  end
+
   def manifest(package)
     @manifests.find { |manifest| manifest['name'] == package }
   end
@@ -239,7 +284,7 @@ class BuildDeps
   def fetch_archive(manifest)
     tag = manifest['tag']
     archive = manifest['platforms'][platform]['archive']
-    locked = @packages[manifest['name']]['archives'][platform]
+    locked = @packages[self.class.lock_key(tag)]['archives'][platform]
     if archive['sha256'] != locked
       raise Error, "The manifest of #{tag} has the archive digest " \
                    "#{archive['sha256']}, but #{locked.inspect} is locked"

@@ -21,7 +21,7 @@ RSpec.describe LibEmbedder do
 
   let(:deps) do
     lock(
-      publish_library('zlib', 'libz.1.dylib'),
+      publish_library('zlib', 'libz.1.dylib', symbols: %w[_inflate]),
       publish_library('gmp', 'libgmp.10.dylib', compatibility: '16.0.0'),
       publish_library(
         'libgccjit', 'libgccjit.0.dylib',
@@ -38,22 +38,21 @@ RSpec.describe LibEmbedder do
   before { Output.log_level = :error }
   after { Output.log_level = :info }
 
-  def publish_library(name, file, compatibility: '1.0.0', links: [],
-                      support: [])
+  def publish_library(name, file, links: [], support: [], **library)
     content = macho(
       id: "@rpath/#{file}", links: links, rpaths: ['@loader_path']
     )
     publish(
       name, '1.0',
-      libraries: [{ file: file, compatibility: compatibility }],
+      libraries: [{ file: file, **library }],
       support: support, files: { "lib/#{file}" => content }
     )
   end
 
   # Nix installs files without write permission.
-  def nix_library(path, id: path, links: [])
+  def nix_library(path, id: path, **options)
     file = File.join(store, path)
-    write_macho(file, mode: 0o444, id: File.join(store, id), links: links)
+    write_macho(file, mode: 0o444, id: File.join(store, id), **options)
   end
 
   def embed(links, extra_libs: [], rpaths: [build_rpath, build_rpath],
@@ -180,6 +179,45 @@ RSpec.describe LibEmbedder do
       "#{tls} needs the compatibility version 17.1.2 of #{gmp}, but " \
       "#{build_rpath}/libgmp.10.dylib has 16.0.0"
     )
+  end
+
+  it 'stops if our library lacks symbols that a consumer needs' do
+    zlib = nix_library('zlib/lib/libz.1.dylib')
+    system = '/usr/lib/libSystem.B.dylib'
+    png = nix_library(
+      'png/lib/libpng16.dylib',
+      links: [system, zlib],
+      imports: { 1 => %w[_malloc], 2 => %w[_inflate _new_a _new_b] }
+    )
+
+    expect { embed([png]) }.to raise_error(
+      Error,
+      "#{png} needs symbols of #{zlib} that #{build_rpath}/libz.1.dylib " \
+      'does not have: _new_a, _new_b'
+    )
+  end
+
+  it 'checks only the symbols of libraries that it replaces' do
+    other = nix_library('other/lib/libother.dylib')
+    zlib = nix_library('zlib/lib/libz.1.dylib')
+    png = nix_library(
+      'png/lib/libpng16.dylib',
+      links: [other, zlib], imports: { 1 => %w[_other], 2 => %w[_inflate] }
+    )
+
+    embed([png])
+
+    expect(embedded).to eq(%w[libother.dylib libpng16.dylib libz.1.dylib])
+  end
+
+  it 'embeds another ABI version of our library beside ours' do
+    old = nix_library('zlib/lib/libz.0.dylib')
+    rsvg = nix_library('rsvg/lib/librsvg.dylib', links: [old])
+
+    embed([rsvg, '@rpath/libz.1.dylib'])
+
+    expect(embedded).to eq(%w[librsvg.dylib libz.0.dylib libz.1.dylib])
+    expect(links_of('librsvg.dylib')).to eq(['@rpath/libz.0.dylib'])
   end
 
   it 'removes other rpaths from Emacs' do
