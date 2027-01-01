@@ -14,7 +14,7 @@ macOS Emacs building system with Ruby and Go components:
 - **Dual dependency management**: Nix (preferred) or Homebrew
 - **Own packages**: all libraries of Emacs come from `jimeh/emacs-build-deps`,
   pinned in `build-deps.lock.json`. Nix and Homebrew only supply the build
-  tools, and Jansson for Emacs 29 and older.
+  tools.
 
 ## Common Commands
 
@@ -85,14 +85,11 @@ never looks up releases.
   uses those, also with another ABI number. They also stop it if a feature in
   `REQUIRED_LIBRARIES` or `SVG_LIBRARIES` is missing, because configure drops
   most features silently.
-- Jansson is the only library that can come from Nix or Homebrew. `jansson_dir`
-  allows it if `src/json.c` includes `jansson.h`, as in Emacs 29 and older.
-  `LibEmbedder` stops the build for any other library that is not ours or a part
-  of macOS.
-- `verify_headers` accepts only our headers and those of Jansson. The dependency
-  files omit system headers, such as those of packages in the Nix shell, so it
-  also needs each header in `REQUIRED_LIBRARIES` and `SVG_LIBRARIES` from our
-  prefix.
+- No library can come from Nix or Homebrew. `LibEmbedder` stops the build for
+  any library that is not ours or a part of macOS.
+- `verify_headers` accepts only our headers. The dependency files omit system
+  headers, such as those of packages in the Nix shell, so it also needs each
+  header in `REQUIRED_LIBRARIES` and `SVG_LIBRARIES` from our prefix.
 - The path of the prefix contains a digest of the locked files. A source tree
   has a stamp with this path, and cannot be reused for another set.
 - `BuildDeps.check_set` is a port of `src/set.ts` in `jimeh/emacs-build-deps`.

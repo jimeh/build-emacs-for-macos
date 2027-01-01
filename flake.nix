@@ -53,7 +53,6 @@
               gnupatch
               gnused
               gnutar
-              jansson
               jq
               mailutils
               pkg-config
