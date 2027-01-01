@@ -296,8 +296,8 @@ configuration:
   (add-to-list 'gnutls-trustfiles "/path/to/company-ca.pem"))
 ```
 
-Files in `gnutls-trustfiles` can only add authorities. A shorter list does not
-make Emacs trust fewer of them.
+`gnutls-trustfiles` cannot limit trust to your own authorities. Emacs trusts
+those in `/etc/ssl/cert.pem` even if you remove that file from the list.
 
 ## D-Bus
 
@@ -317,7 +317,15 @@ Emacs 28 and older ignore this. For them, set the variable before Emacs starts.
 Emacs looks for a system bus in `/var/run/dbus/system_bus_socket`. If you run
 the one of Homebrew, set `DBUS_SYSTEM_BUS_ADDRESS` before Emacs starts, because
 its socket is in the directory of Homebrew:
-`unix:path=/opt/homebrew/var/run/dbus/system_bus_socket`.
+
+```bash
+launchctl setenv DBUS_SYSTEM_BUS_ADDRESS \
+  "unix:path=$(brew --prefix)/var/run/dbus/system_bus_socket"
+```
+
+`launchctl setenv` sets a variable for all applications that you open after it,
+until you log out. Applications that you open from Finder or the Dock do not see
+the variables of your shell.
 
 ## Use Emacs.app as `emacs` CLI Tool
 
