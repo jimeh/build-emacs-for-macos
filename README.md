@@ -328,7 +328,8 @@ the variables of your shell.
 
 ## SVG Images
 
-Emacs.app draws SVG images with its own librsvg:
+Emacs.app draws SVG images with its own librsvg. Emacs 28 is an exception: it has
+librsvg too, but lets macOS draw them. With librsvg:
 
 - Text can use all fonts that are installed in macOS, such as those in
   `~/Library/Fonts`. Emacs does not use fontconfig, so its configuration files
