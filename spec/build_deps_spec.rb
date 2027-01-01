@@ -8,7 +8,7 @@ RSpec.describe BuildDeps do
 
   let!(:zlib) do
     publish('zlib', '1.4',
-            libraries: [{ file: 'libz.1.dylib', symbols: ['_inflate'] }],
+            libraries: [{ file: 'libz.1.dylib' }],
             files: { 'lib/libz.1.dylib' => 'zlib' })
   end
   let!(:gmp) { publish('gmp', '6.3.0') }
@@ -37,9 +37,7 @@ RSpec.describe BuildDeps do
         [{
           package: 'zlib',
           path: File.join(deps.prefix, 'lib/libz.1.dylib'),
-          install_name: '@rpath/libz.1.dylib',
-          compatibility_version: '1.0.0',
-          symbols: ['_inflate']
+          install_name: '@rpath/libz.1.dylib'
         }]
       )
     end
@@ -219,20 +217,6 @@ RSpec.describe BuildDeps do
 
       build_deps.install
       expect(build_deps.prefix).to eq(prefix)
-    end
-  end
-
-  describe '#library_path' do
-    it 'finds a library by any of its names' do
-      deps = build_deps
-      deps.install
-      library = File.join(deps.prefix, 'lib/libz.1.dylib')
-      File.symlink('libz.1.dylib', File.join(deps.prefix, 'lib/libz.dylib'))
-
-      expect(deps.library_path('/nix/store/zlib/lib/libz.dylib'))
-        .to eq(library)
-      expect(deps.library_path('/usr/lib/libz.1.dylib')).to eq(library)
-      expect(deps.library_path('/usr/lib/libxml2.2.dylib')).to be_nil
     end
   end
 

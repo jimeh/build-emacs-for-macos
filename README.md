@@ -40,8 +40,10 @@ The build produced does have some limitations:
 - It is not a universal application. The CPU architecture of the built
   application will be that of the machine it was built on.
 - The minimum required macOS version is 12. With Homebrew, it is usually the
-  version of the machine that the application was built on, because the Homebrew
-  libraries in it require that version.
+  version of the machine that the application was built on, because the compiler
+  builds Emacs for that version unless `MACOSX_DEPLOYMENT_TARGET` is set. The
+  Jansson of Homebrew, which only Emacs 29 and older use, can also require a
+  newer version.
 - The application is not signed automatically, but the CLI tool used to sign the
   nightly builds is available. Run `go run ./cmd/emacs-builder package --help`
   for details. More detailed instructions will come soon.
@@ -52,9 +54,10 @@ Required with both Nix and Homebrew approaches:
 
 - [Xcode](https://apps.apple.com/gb/app/xcode/id497799835?mt=12)
 
-The build script downloads libgccjit, Tree-sitter, SQLite, GnuTLS, D-Bus, and the
-image and data libraries of Emacs itself, with both approaches. See
-[Build dependencies](#build-dependencies).
+With both approaches, the build script downloads the libraries of Emacs itself,
+such as libgccjit, Tree-sitter, GnuTLS, and librsvg. See
+[Build dependencies](#build-dependencies). Nix or Homebrew supply the build
+tools, and Jansson, which only Emacs 29 and older use.
 
 ### Nix
 
@@ -134,14 +137,9 @@ SDKs. Versions 12 to 15 and 26 are available. For example, to target the macOS
 Run `make bootstrap` to ensure all Ruby and Homebrew dependencies are installed.
 
 Formulas of the packages in [Build dependencies](#build-dependencies), such as
-`libgccjit`, `sqlite`, or `tree-sitter`, are not needed. If they are installed,
+`libgccjit`, `librsvg`, or `tree-sitter`, are not needed. If they are installed,
 Emacs does not use them. The build also hides `brew` and MacPorts from the
 configure script of Emacs, which would otherwise use the libgccjit of Homebrew.
-
-Homebrew libraries in the application, such as cairo, use our libpng instead of
-the one from Homebrew. The build stops if they need a newer libpng than ours,
-which means a higher compatibility version. This can happen after Homebrew
-updates libpng. Update our libpng then, or use Nix.
 
 ### Build Script
 
@@ -230,16 +228,19 @@ Every build uses these packages from
 
 - giflib, libjpeg-turbo, libpng, libtiff, and libwebp for images, and Little CMS
   (lcms2) for colors
+- librsvg for SVG images, with GLib and gdk-pixbuf, which Emacs also uses
+  directly
 - libxml2, SQLite, Tree-sitter, and zlib
 - GnuTLS for HTTPS and other encrypted connections
 - libdbus for D-Bus
 - libgccjit for native-compilation
 - the libraries that these need: GMP, MPFR, MPC, LERC, libdeflate, xz, zstd,
-  Nettle, libtasn1, libunistring, libidn2, and p11-kit
+  Nettle, libtasn1, libunistring, libidn2, p11-kit, cairo, pixman, Pango,
+  HarfBuzz, Graphite2, FriBidi, libthai, libdatrie, PCRE2, and dav1d
 
 The build installs all of them, also with options such as `--no-native-comp` or
-`--no-tree-sitter`. Nix or Homebrew supply librsvg and the libraries that it
-needs, and Jansson, which only Emacs 29 and older use.
+`--no-tree-sitter`. The application contains no other libraries, except for the
+Jansson of Nix or Homebrew in Emacs 29 and older.
 
 `build-deps.lock.json` has the exact release of each package, and the SHA-256
 digests of its manifest and of its archive for each architecture. The build
@@ -275,13 +276,11 @@ run `make flake.pkgs`. If Emacs itself uses the package, add it to
 The build stops in these cases:
 
 - Emacs uses the headers or the library of another copy.
-- Emacs was built without a feature that needs one of these packages or librsvg,
-  and no option turned the feature off.
-- A library from Nix or Homebrew would use our copy of a library, but it needs a
-  higher compatibility version, or symbols that our copy does not have.
-
-If a library from Nix or Homebrew needs another ABI version than ours, the
-application has both. An example is the libxml2 of librsvg with Nix.
+- Emacs was built without a feature that needs one of these packages, and no
+  option turned the feature off.
+- Emacs is linked to any other library that is not a part of macOS. Only the
+  Jansson of Nix or Homebrew is allowed, and only if the source of Emacs uses
+  it.
 
 ## Certificates
 
@@ -326,6 +325,18 @@ launchctl setenv DBUS_SYSTEM_BUS_ADDRESS \
 `launchctl setenv` sets a variable for all applications that you open after it,
 until you log out. Applications that you open from Finder or the Dock do not see
 the variables of your shell.
+
+## SVG Images
+
+Emacs.app draws SVG images with its own librsvg. Emacs 28 is an exception: it has
+librsvg too, but lets macOS draw them. With librsvg:
+
+- Text can use all fonts that are installed in macOS, such as those in
+  `~/Library/Fonts`. Emacs does not use fontconfig, so its configuration files
+  have no effect.
+- Emoji show only as shapes in a single color.
+- An SVG can contain PNG, JPEG, GIF, WebP, and AVIF pictures. It can also link
+  to picture files, but only to those in its own directory or below it.
 
 ## Use Emacs.app as `emacs` CLI Tool
 

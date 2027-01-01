@@ -239,9 +239,7 @@ class BuildDeps
         {
           package: manifest['name'],
           path: File.join(prefix, 'lib', library['file']),
-          install_name: library['installName'],
-          compatibility_version: library['compatibilityVersion'],
-          symbols: library['symbols']
+          install_name: library['installName']
         }
       end
     end
@@ -255,14 +253,6 @@ class BuildDeps
   # Paths in the prefix.
   def licenses(package)
     manifest(package)['licenses']
-  end
-
-  # Returns our library for the install name of any copy of it. The names for
-  # the linker, such as libz.dylib, count too, because the libraries of Nix can
-  # have such an install name.
-  def library_path(install_name)
-    file = File.join(prefix, 'lib', File.basename(install_name))
-    File.realpath(file) if File.exist?(file)
   end
 
   private
