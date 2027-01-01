@@ -95,6 +95,17 @@ RSpec.describe LibEmbedder do
     end
   end
 
+  it 'stops if one of our libraries needs one that is not ours' do
+    library = File.join(build_rpath, 'libz.1.dylib')
+    other = '/opt/lib/libfoo.dylib'
+    write_macho(library, links: [other])
+
+    expect { embed([library]) }.to raise_error(
+      Error, "#{library} is linked to #{other}, which is not from " \
+             "#{deps.prefix}"
+    )
+  end
+
   it 'stops for a library that does not exist' do
     missing = File.join(build_rpath, 'libfoo.dylib')
 

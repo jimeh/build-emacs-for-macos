@@ -515,6 +515,7 @@ RSpec.describe 'Build environment' do
     end
 
     context 'with Emacs 29, which uses Jansson' do
+      let(:emacs_version) { 29 }
       let(:jansson) { "#{deps.prefix}/include/jansson.h" }
 
       before { includes['json.c'] = ['<jansson.h>'] }
