@@ -12,9 +12,9 @@ macOS Emacs building system with Ruby and Go components:
 - **Go CLI tool** (`emacs-builder`): Packaging, signing, notarization, and
   release management
 - **Dual dependency management**: Nix (preferred) or Homebrew
-- **Own packages**: libgccjit, Tree-sitter, SQLite, GnuTLS, D-Bus, and the image
-  and data libraries of Emacs always come from `jimeh/emacs-build-deps`, pinned
-  in `build-deps.lock.json`
+- **Own packages**: all libraries of Emacs come from `jimeh/emacs-build-deps`,
+  pinned in `build-deps.lock.json`. Nix and Homebrew only supply the build
+  tools, and Jansson for Emacs 29 and older.
 
 ## Common Commands
 
@@ -71,23 +71,24 @@ never looks up releases.
 - To add a package, lock it with `make update-build-deps TAGS="<tag>"`, and
   remove it from `flake.nix` and `Brewfile`. Then run `make flake.pkgs`. If
   Emacs itself uses it, add it to `REQUIRED_LIBRARIES` in the build script.
+- `SVG_LIBRARIES` has librsvg, gdk-pixbuf, and GLib. Every build needs them
+  unless `--no-rsvg` is given, also if `image.c` does not include their headers
+  itself.
 - `BuildDeps::SERIES` has the packages that are locked in several versions.
   Their keys in the lockfile are like `tree-sitter@0.25`. A build uses exactly
   one series, 0.25 below Emacs 31 and 0.27 from 31. The other one does not
   affect its prefix. The updater never leaves a series.
 - Our include directory must be first in `CPPFLAGS`. Emacs puts the pkg-config
   flags of all libraries before `CFLAGS`.
-- Nix and Homebrew still bring their own copies of some packages through other
-  libraries. `verify_headers` and `verify_links` stop the build if Emacs uses
-  those, also with another ABI number. They also stop it if a feature in
-  `REQUIRED_LIBRARIES` or librsvg is missing, because configure drops most
-  features silently.
-- `LibEmbedder` replaces these copies with ours if the install name has the same
-  ABI number. It stops if ours has a lower compatibility version or lacks
-  symbols that the other library imports, which `lib/macho_imports.rb` reads. A
-  copy with another ABI number is another library, and both are embedded:
-  libxml2.2 for the librsvg of Nix, and libjpeg.8 for the gdk-pixbuf of
-  Homebrew.
+- Nix and Homebrew still have their own copies of some packages, which their
+  build tools need. `verify_headers` and `verify_links` stop the build if Emacs
+  uses those, also with another ABI number. They also stop it if a feature in
+  `REQUIRED_LIBRARIES` or `SVG_LIBRARIES` is missing, because configure drops
+  most features silently.
+- Jansson is the only library that can come from Nix or Homebrew. `jansson_dir`
+  allows it if `src/json.c` includes `jansson.h`, as in Emacs 29 and older.
+  `verify_headers` stops the build for any other header of Nix or Homebrew, and
+  `LibEmbedder` for any other library that is not ours or a part of macOS.
 - The path of the prefix contains a digest of the locked files. A source tree
   has a stamp with this path, and cannot be reused for another set.
 - `BuildDeps.check_set` is a port of `src/set.ts` in `jimeh/emacs-build-deps`.

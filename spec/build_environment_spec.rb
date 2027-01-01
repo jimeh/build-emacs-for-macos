@@ -322,7 +322,8 @@ RSpec.describe 'Build environment' do
         'dbusbind' => %w[dbus-1.0/dbus/dbus.h], 'decompress' => %w[zlib.h],
         'gnutls' => %w[gnutls/gnutls.h],
         'image' => %w[gif_lib.h jpeglib.h libpng16/png.h tiffio.h
-                      webp/decode.h webp/demux.h],
+                      webp/decode.h webp/demux.h librsvg-2.0/librsvg/rsvg.h
+                      gdk-pixbuf-2.0/gdk-pixbuf/gdk-pixbuf.h glib-2.0/glib.h],
         'lcms' => %w[lcms2.h], 'sqlite' => %w[sqlite3.h],
         'treesit' => %w[tree_sitter/api.h],
         'xml' => %w[libxml2/libxml/tree.h]
@@ -334,11 +335,13 @@ RSpec.describe 'Build environment' do
     let(:own_links) do
       %w[libgmp.10 libgccjit.0 libz.1 libgif.7 libjpeg.62 libpng16.16 libtiff.6
          libwebp.7 libwebpdemux.2 liblcms2.2 libsqlite3.0 libtree-sitter.0.27
-         libxml2.16 libdbus-1.3 libgnutls.30]
+         libxml2.16 libdbus-1.3 libgnutls.30 librsvg-2.2 libgdk_pixbuf-2.0.0
+         libglib-2.0.0]
         .map { |name| "@rpath/#{name}.dylib" }
     end
 
-    let(:rsvg) { '/usr/local/lib/librsvg-2.2.dylib' }
+    # The headers and links for SVG images.
+    let(:svg) { %r{rsvg|gdk|/glib|libglib} }
     let(:emacs_version) { 32 }
 
     # One package with all libraries and headers.
@@ -347,7 +350,9 @@ RSpec.describe 'Build environment' do
         gmp.h libgccjit.h zlib.h gif_lib.h jpeglib.h png.h libpng16/png.h
         tiffio.h webp/decode.h webp/demux.h lcms2.h sqlite3.h
         tree_sitter/api.h libxml2/libxml/tree.h dbus-1.0/dbus/dbus.h
-        gnutls/gnutls.h
+        gnutls/gnutls.h librsvg-2.0/librsvg/rsvg.h
+        gdk-pixbuf-2.0/gdk-pixbuf/gdk-pixbuf.h glib-2.0/glib.h
+        glib-2.0/glibconfig.h
       ]
       lock(
         publish(
@@ -385,7 +390,7 @@ RSpec.describe 'Build environment' do
       end
     end
 
-    def verify_links(links = [*own_links, rsvg], **options)
+    def verify_links(links = own_links, **options)
       with_source(options) do |build, root_dir|
         write_macho(File.join(root_dir, 'Contents/MacOS/Emacs'), links: links)
         build.send(:verify_links, root_dir, root_dir)
@@ -396,12 +401,14 @@ RSpec.describe 'Build environment' do
       # pkg-config gives paths like this one.
       own_headers['image'].push(
         "#{deps.prefix}/lib/pkgconfig/../../include/png.h",
-        '/nix/include/notpng.h'
+        '/opt/include/notpng.h',
+        # Newer compilers list this file of the SDK.
+        '/nix/store/sdk/MacOSX.sdk/SDKSettings.json'
       )
       other = write_macho(File.join(tmp_dir, 'libz-ng.dylib'), id: '/libz-ng.1')
 
       expect { verify_headers }.not_to raise_error
-      expect { verify_links([*own_links, rsvg, other]) }.not_to raise_error
+      expect { verify_links([*own_links, other]) }.not_to raise_error
     end
 
     it 'finds png.h in both directories, also through a relative path' do
@@ -441,7 +448,7 @@ RSpec.describe 'Build environment' do
 
     it 'rejects each library that is not linked' do
       own_links.each do |missing|
-        expect { verify_links([*own_links, rsvg] - [missing]) }.to raise_error(
+        expect { verify_links(own_links - [missing]) }.to raise_error(
           Error, %r{/Emacs is not linked to .*/#{File.basename(missing)}, but}
         )
       end
@@ -454,23 +461,55 @@ RSpec.describe 'Build environment' do
         '/usr/lib/libz.1.dylib' => 'libz.1',
         '/usr/lib/libxml2.2.dylib' => 'libxml2.16',
         '/opt/jpeg/lib/libjpeg.8.dylib' => 'libjpeg.62',
+        '/nix/glib/lib/libglib-2.0.0.dylib' => 'libglib-2.0.0',
         '/nix/gif/lib/libgif.7.2.0.dylib' => 'libgif.7',
         '@rpath/libtree-sitter.0.25.dylib' => 'libtree-sitter.0.27',
         renamed => 'libpng16.16'
       }
 
       copies.each do |copy, own|
-        expect { verify_links([*own_links, rsvg, copy]) }.to raise_error(
+        expect { verify_links([*own_links, copy]) }.to raise_error(
           Error,
           %r{/Emacs is linked to #{copy} instead of .*/lib/#{own}\.dylib\z}
         )
       end
     end
 
-    it 'needs librsvg unless it is turned off' do
-      expect { verify_links(own_links) }
-        .to raise_error(Error, /not linked to librsvg, so SVG support/)
-      expect { verify_links(own_links, rsvg: false) }.not_to raise_error
+    it 'rejects any other header of Nix' do
+      # Its path differs from that of ours.
+      header = '/nix/store/glib/lib/glib-2.0/include/glibconfig.h'
+      own_headers['image'] << header
+
+      expect { verify_headers }.to raise_error(
+        Error, %r{/image\.d has #{header}, which is not from \S*/include\z}
+      )
+    end
+
+    it 'accepts only the headers of Jansson from Nix if the source uses it' do
+      jansson = %w[jansson.h jansson_config.h]
+                .map { |file| "/nix/store/jansson/include/#{file}" }
+      own_headers['json'] = jansson
+
+      expect { verify_headers }
+        .to raise_error(Error, %r{/json\.d has #{jansson[0]}, which is not})
+
+      includes['json.c'] = ['<jansson.h>']
+      expect { verify_headers }.not_to raise_error
+
+      own_headers['json'] = ['/nix/store/other/include/other.h']
+      expect { verify_headers }.to raise_error(
+        Error, %r{/other\.h, which .* or Jansson from /nix/store\z}
+      )
+    end
+
+    it 'needs nothing for SVG images if they are turned off' do
+      own_headers['image'].reject! { |header| header.match?(svg) }
+      own_links.reject! { |link| link.match?(svg) }
+
+      expect { verify_headers }.to raise_error(Error, /image\.d does not have/)
+      expect { verify_links }.to raise_error(Error, /image\.c needs it/)
+      expect { verify_headers(rsvg: false) }.not_to raise_error
+      expect { verify_links(rsvg: false) }.not_to raise_error
     end
 
     it 'does not need what the source does not have' do
@@ -486,7 +525,7 @@ RSpec.describe 'Build environment' do
 
     context 'without our image libraries' do
       before do
-        own_headers['image'] = []
+        own_headers['image'].select! { |header| header.match?(svg) }
         own_links.reject! { |link| link.match?(/gif|jpeg|png|tiff|webp/) }
       end
 
@@ -498,15 +537,16 @@ RSpec.describe 'Build environment' do
           expect { verify_links }.not_to raise_error
         end
 
-        it 'still needs the other libraries, and librsvg' do
+        it 'still needs the other libraries, and those for SVG images' do
           own_headers.delete('decompress')
           libz = own_links.grep(/libz/)
+          rsvg = own_links.grep(/rsvg/)
 
           expect { verify_headers }.to raise_error(Error, /decompress\.d does/)
-          expect { verify_links([*own_links, rsvg] - libz) }
+          expect { verify_links(own_links - libz) }
             .to raise_error(Error, /decompress\.c needs it/)
-          expect { verify_links(own_links) }
-            .to raise_error(Error, /not linked to librsvg/)
+          expect { verify_links(own_links - rsvg) }
+            .to raise_error(Error, /not linked to .*librsvg/)
         end
       end
 

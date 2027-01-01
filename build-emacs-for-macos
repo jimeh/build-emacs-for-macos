@@ -21,7 +21,6 @@ require 'yaml'
 require 'macho'
 
 require_relative 'lib/build_deps'
-require_relative 'lib/macho_imports'
 require_relative 'lib/privacy_usage_descriptions'
 
 class Error < StandardError
@@ -222,6 +221,14 @@ class Build
     %w[xml libxml/tree.h libxml2]
   ].freeze
 
+  # The same for SVG images. A source that gets these headers through others
+  # needs them too.
+  SVG_LIBRARIES = [
+    %w[image librsvg/rsvg.h librsvg-2],
+    %w[image gdk-pixbuf/gdk-pixbuf.h libgdk_pixbuf-2],
+    %w[image glib.h libglib-2]
+  ].freeze
+
   attr_reader :root_dir
   attr_reader :source_dir
   attr_reader :ref
@@ -276,7 +283,7 @@ class Build
     LibEmbedder.new(
       app,
       build_deps,
-      use_nix? ? '/nix/store' : File.realpath(brew_dir),
+      jansson_dir(@source_dir),
       relink_eln_files: options[:relink_eln]
     ).embed
     embed_privacy_usage_descriptions(app)
@@ -372,6 +379,18 @@ class Build
 
   def brew_dir
     @brew_dir ||= `brew --prefix`.chomp
+  end
+
+  # The directory of Nix or Homebrew.
+  def foreign_dir
+    use_nix? ? '/nix/store' : File.realpath(brew_dir)
+  end
+
+  # Returns the directory that Jansson can come from. It is nil if the source
+  # does not use Jansson, like Emacs 30 and later. All other libraries must come
+  # from our packages.
+  def jansson_dir(source)
+    foreign_dir if includes?(source, 'json', 'jansson.h')
   end
 
   def build_deps
@@ -671,7 +690,6 @@ class Build
         build_deps_path,
         File.join(brew_dir, 'lib/pkgconfig'),
         File.join(brew_dir, 'share/pkgconfig'),
-        File.join(brew_dir, 'opt/ncurses/lib/pkgconfig'),
         File.join(
           brew_dir,
           'Homebrew/Library/Homebrew/os/mac/pkgconfig',
@@ -812,9 +830,10 @@ class Build
   end
 
   # Returns the rows of REQUIRED_LIBRARIES that apply to the source and to the
-  # options. Older versions of Emacs do not have all features.
+  # options, and SVG_LIBRARIES unless SVG support is turned off. Older versions
+  # of Emacs do not have all other features.
   def required_libraries(source)
-    REQUIRED_LIBRARIES.select do |unit, header, _library|
+    libraries = REQUIRED_LIBRARIES.select do |unit, header, _library|
       next if unit == 'comp' && !options[:native_comp]
       next if unit == 'dbusbind' && options[:dbus] == false
       # The configure script of Emacs 27 and older ignores most of our image
@@ -824,30 +843,45 @@ class Build
         next
       end
 
-      Dir[File.join(source, 'src', "#{unit}.[ch]")].any? do |file|
-        File.binread(file).match?(/^\s*#\s*include\s*[<"]#{header}[>"]/)
-      end
+      includes?(source, unit, header)
+    end
+    options[:rsvg] == false ? libraries : libraries + SVG_LIBRARIES
+  end
+
+  def includes?(source, unit, header)
+    Dir[File.join(source, 'src', "#{unit}.[ch]")].any? do |file|
+      File.binread(file).match?(/^\s*#\s*include\s*[<"]#{header}[>"]/)
     end
   end
 
-  # Fails if the compiler found a header of our packages somewhere else, or if a
-  # feature that needs one is missing. The configure script drops most features
-  # silently. The dependency files omit system headers, such as those that Nix
-  # adds with -isystem, so ours must be listed for the files that need them.
+  # Fails if the compiler used another copy of a header of our packages, or a
+  # header of Nix or Homebrew that is not one of Jansson. Also fails if a
+  # feature that needs our headers is missing, because configure drops most
+  # features silently. The dependency files omit system headers, such as those
+  # that Nix adds with -isystem, so ours must be listed for the files that need
+  # them.
   def verify_headers(source)
     include_dir = File.join(build_deps.prefix, 'include')
     names = Dir[File.join(include_dir, '**', '*.h')].map do |header|
       header.sub(include_dir, '')
     end
     deps_dir = File.join(source, 'src', 'deps')
+    other_dir = foreign_dir
+    jansson = jansson_dir(source)
+    jansson_headers = jansson ? %w[jansson.h jansson_config.h] : []
 
     Dir[File.join(deps_dir, '*.d')].each do |file|
       foreign = header_paths(file).find do |header|
-        header.end_with?(*names) && !header.start_with?("#{include_dir}/")
+        next if header.start_with?("#{include_dir}/")
+        next true if header.end_with?(*names)
+
+        header.start_with?("#{other_dir}/") &&
+          !jansson_headers.include?(File.basename(header))
       end
       next if foreign.nil?
 
-      fatal "#{file} has #{foreign}, which is not from #{include_dir}"
+      fatal "#{file} has #{foreign}, which is not from #{include_dir}" \
+            "#{" or Jansson from #{jansson}" if jansson}"
     end
 
     required_libraries(source).each do |unit, header, _library|
@@ -862,11 +896,12 @@ class Build
     end
   end
 
-  # Returns the absolute paths in a dependency file of the compiler.
+  # Returns the absolute paths of headers in a dependency file of the compiler.
+  # Newer compilers also list other files, such as SDKSettings.json of the SDK.
   def header_paths(file)
     File.read(file).split
         .map { |header| header.chomp(':') }
-        .select { |header| header.start_with?('/') }
+        .select { |header| header.start_with?('/') && header.end_with?('.h') }
         .map { |header| File.expand_path(header) }
   end
 
@@ -895,11 +930,6 @@ class Build
       fatal "#{binary} is not linked to #{library[:path]}, but #{unit}.c " \
             'needs it'
     end
-
-    return if options[:rsvg] == false ||
-              links.any? { |linked| library_name(linked) == 'librsvg-2' }
-
-    fatal "#{binary} is not linked to librsvg, so SVG support is missing"
   end
 
   # The name of a library without its ABI number, which can differ in another
@@ -1709,19 +1739,19 @@ class LibEmbedder < AbstractEmbedder
   SYSTEM_DIRS = ['/usr/lib', '/System'].freeze
 
   attr_reader :build_deps
-  attr_reader :lib_sources
+  attr_reader :jansson_dir
   attr_reader :relink_eln_files
 
-  # Libraries can come from the prefix of build_deps and from source, which is
-  # the directory of Nix or Homebrew.
-  def initialize(app, build_deps, source, relink_eln_files: true)
+  # All libraries must come from the prefix of build_deps. The exception is
+  # Jansson, which can come from jansson_dir unless that is nil.
+  def initialize(app, build_deps, jansson_dir, relink_eln_files: true)
     super(app)
 
     @build_deps = build_deps
-    @lib_sources = [build_deps.prefix, source]
+    @jansson_dir = jansson_dir
     @relink_eln_files = relink_eln_files
 
-    # File name in the application of each library, by its real path.
+    # Real path of each library, by its file name in the application.
     @libraries = {}
     # Old and new install names for each file, by the path of the original.
     @relinks = Hash.new { |hash, file| hash[file] = {} }
@@ -1810,21 +1840,15 @@ class LibEmbedder < AbstractEmbedder
       resolve_dylib_path(r, **dirs, rpaths: [loader_path])
     end
 
-    replaced = {}
-    mf.dylib_load_commands.each.with_index(1) do |command, ordinal|
-      linked = command.name.to_s
+    mf.linked_dylibs.each do |linked|
       resolved = resolve_dylib_path(
         linked, **dirs, rpaths: rpaths + [loader_path]
       )
       next unless embed?(resolved, macho_file)
 
-      source = prefer_own(resolved)
-      debug "-- Resolved '#{linked}' to: #{source}"
-      verify_compatibility(source, command, macho_file)
-      replaced[ordinal] = [linked, source] if source != resolved
-      @relinks[macho_file][linked] = "@rpath/#{add_library(source)}"
+      debug "-- Resolved '#{linked}' to: #{resolved}"
+      @relinks[macho_file][linked] = "@rpath/#{add_library(resolved)}"
     end
-    verify_symbols(mf, replaced, macho_file) if replaced.any?
   end
 
   def embed?(library, consumer)
@@ -1832,9 +1856,10 @@ class LibEmbedder < AbstractEmbedder
       below?(library, dir)
     end
 
-    if lib_sources.none? { |dir| below?(library, dir) }
+    unless below?(library, build_deps.prefix) || jansson?(library)
       fatal "#{consumer} is linked to #{library}, which is not from " \
-            "#{lib_sources.join(' or ')}"
+            "#{build_deps.prefix}" \
+            "#{" or Jansson from #{jansson_dir}" if jansson_dir}"
     end
     unless File.exist?(library)
       fatal "#{consumer} is linked to #{library}, which does not exist"
@@ -1843,80 +1868,32 @@ class LibEmbedder < AbstractEmbedder
     true
   end
 
+  def jansson?(library)
+    jansson_dir && below?(library, jansson_dir) &&
+      File.basename(library).start_with?('libjansson.')
+  end
+
   def below?(path, dir)
     path.start_with?("#{dir}/")
   end
 
-  # Returns our copy of a library if there is one. The install name decides,
-  # because file names differ. Nix has libz.1.3.1.dylib, for example.
-  def prefer_own(library)
-    return library if below?(library, build_deps.prefix)
-
-    build_deps.library_path(MachO.open(library).dylib_id) || library
-  end
-
-  def verify_compatibility(source, command, consumer)
-    own = own_library(source)
-    return if own.nil?
-
-    number = command.compatibility_version
-    wanted = [number >> 16, (number >> 8) & 0xff, number & 0xff].join('.')
-    version = own[:compatibility_version]
-    return if Gem::Version.new(version) >= Gem::Version.new(wanted)
-
-    fatal "#{consumer} needs the compatibility version #{wanted} of " \
-          "#{command.name}, but #{source} has #{version}"
-  end
-
-  # Fails if a file needs symbols that our copies of its libraries do not have.
-  # Replaced has the old install name and the path of our copy, by the ordinal
-  # of the library in the file.
-  def verify_symbols(macho, replaced, consumer)
-    imports = MachOImports.read(macho)
-
-    replaced.each do |ordinal, (linked, source)|
-      missing = imports.fetch(ordinal, []) - own_library(source)[:symbols]
-      next if missing.empty?
-
-      fatal "#{consumer} needs symbols of #{linked} that #{source} does not " \
-            "have: #{missing.join(', ')}"
-    end
-  end
-
-  def own_library(source)
-    build_deps.libraries.find { |lib| lib[:path] == source }
-  end
-
   # Returns the file name of the library in the application.
   def add_library(source)
-    return @libraries[source] if @libraries.key?(source)
-
-    @libraries[source] = unique_name(source)
-    plan_links(source)
-    @libraries[source]
-  end
-
-  # Nix can have two different libraries with the same file name, such as
-  # libiconv.2.dylib, and each consumer needs the one that it was linked to.
-  def unique_name(source)
     name = File.basename(source)
-    other = @libraries.key(name)
-    return name if other.nil?
-
-    if [source, other].any? { |lib| below?(lib, build_deps.prefix) }
+    other = @libraries[name]
+    if other.nil?
+      @libraries[name] = source
+      plan_links(source)
+    elsif other != source
       fatal "#{other} and #{source} have the same file name"
     end
-
-    stem = File.basename(name, '.dylib')
-    number = 2
-    number += 1 while @libraries.value?("#{stem}-#{number}.dylib")
-    "#{stem}-#{number}.dylib"
+    name
   end
 
   def copy_libraries
     FileUtils.mkdir_p(lib_dir)
 
-    @libraries.each do |source, name|
+    @libraries.each do |name, source|
       target = File.join(lib_dir, name)
       debug "Copying '#{source}' to: '#{relative_app_path(target)}'"
       cmd('cp', '-pRL', source, target)
@@ -1950,7 +1927,7 @@ class LibEmbedder < AbstractEmbedder
 
   # Embeds what else our packages need or require, if a library of them is used.
   def embed_package_files
-    libs = build_deps.libraries.select { |lib| @libraries.key?(lib[:path]) }
+    libs = build_deps.libraries.select { |lib| @libraries.value?(lib[:path]) }
 
     libs.map { |lib| lib[:package] }.uniq.each do |package|
       build_deps.support_archives(package).each do |file|

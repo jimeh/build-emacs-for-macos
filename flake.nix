@@ -43,22 +43,18 @@
               apple_sdk
               autoconf
               bash
-              cairo
               clang
               coreutils
               curl
               darwin.DarwinTools # sw_vers
               findutils
-              gettext
               git
               gnumake
               gnupatch
               gnused
               gnutar
-              harfbuzz
               jansson
               jq
-              librsvg
               mailutils
               pkg-config
               python313Packages.dmgbuild
